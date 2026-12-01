@@ -3,6 +3,8 @@ import { resetEnv, setupEnv } from './helpers';
 
 describe('Storage file downloads', () => {
   const getFile = vi.fn();
+  const deleteMessage = vi.fn();
+  const deleteChannelMessage = vi.fn();
   const sendDocument = vi.fn();
   const sendPhoto = vi.fn();
   const downloadMedia = vi.fn();
@@ -14,6 +16,8 @@ describe('Storage file downloads', () => {
     setupEnv();
     vi.resetModules();
     getFile.mockReset();
+    deleteMessage.mockReset();
+    deleteChannelMessage.mockReset();
     sendDocument.mockReset();
     sendPhoto.mockReset();
     downloadMedia.mockReset();
@@ -24,6 +28,7 @@ describe('Storage file downloads', () => {
     vi.doMock('grammy', () => ({
       Api: class {
         getFile = getFile;
+        deleteMessage = deleteMessage;
         sendDocument = sendDocument;
         sendPhoto = sendPhoto;
       },
@@ -32,6 +37,7 @@ describe('Storage file downloads', () => {
     getMtprotoClient.mockResolvedValue({ downloadMedia });
     vi.doMock('../telegram/mtproto', () => ({
       checkChannelReadAccess: vi.fn(),
+      deleteChannelMessage,
       getChannelMessage,
       getMtprotoClient,
       hasChannelMessage: vi.fn(),
@@ -75,11 +81,10 @@ describe('Storage file downloads', () => {
       fileSize: 2048,
       mimeType: 'image/jpeg',
     });
-    expect(sendPhoto).toHaveBeenCalledWith(
-      '-1001234567890',
-      'incoming-photo-id',
-      { caption: 'photo_12.jpg', disable_notification: true },
-    );
+    expect(sendPhoto).toHaveBeenCalledWith('-1001234567890', 'incoming-photo-id', {
+      caption: 'photo_12.jpg',
+      disable_notification: true,
+    });
     expect(sendDocument).not.toHaveBeenCalled();
   });
 
@@ -106,5 +111,27 @@ describe('Storage file downloads', () => {
       'verify the owner Telegram account can access the Storage Channel',
     );
     expect(downloadMedia).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the authenticated channel account when Bot API deletion fails', async () => {
+    deleteMessage.mockRejectedValue(new Error('message is older than the Bot API limit'));
+    deleteChannelMessage.mockResolvedValue(undefined);
+    const { deleteFile } = await import('../telegram/storage');
+
+    await expect(deleteFile(42)).resolves.toBe(true);
+    expect(deleteMessage).toHaveBeenCalledWith('-1001234567890', 42);
+    expect(deleteChannelMessage).toHaveBeenCalledWith('-1001234567890', 42);
+  });
+
+  it('does not expose raw Telegram failures when both deletion routes fail', async () => {
+    deleteMessage.mockRejectedValue(
+      new Error('https://api.telegram.org/bot123456:bot-secret/deleteMessage'),
+    );
+    deleteChannelMessage.mockRejectedValue(new Error('owner-session-secret'));
+    const { deleteFile } = await import('../telegram/storage');
+
+    await expect(deleteFile(42)).rejects.toThrow(
+      'Could not delete the stored file with either the Bot API or authenticated channel account',
+    );
   });
 });

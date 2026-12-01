@@ -355,8 +355,11 @@ npm ci
 npm run mtproto:login
 ```
 
-Copy the printed session into `TELEGRAM_USER_SESSION` in the repository-root
-`.env` before starting the bot. Keep the session string and bot token secret.
+The login command saves the session to `.telegram-user-session` in the
+repository root with owner-only file permissions and does not print it. Securely
+copy its contents into `TELEGRAM_USER_SESSION` in `.env` before starting the
+bot, then remove the local session file when no longer needed. The session file
+is git-ignored; keep the session string and bot token secret.
 `npm ci` is normally needed only for a fresh checkout, after dependency
 changes, or after deleting `node_modules`. Run the login command again only
 when the session is revoked or the owner account changes.

@@ -55,10 +55,12 @@ run it once when setting up a checkout (and again after dependency changes or
 removing `node_modules`).
 
 `npm run mtproto:login` signs in the Telegram account, checks that it matches
-`OWNER_ID`, and prints a session string. This is a one-time setup step for that
-account/session: copy the printed value into `TELEGRAM_USER_SESSION` in the
-repository-root `.env`. Do not share or commit the session string or bot token.
-You do not need to run the login command every time you start the bot.
+`OWNER_ID`, and saves the session to `.telegram-user-session` in the repository
+root with owner-only file permissions. It never prints the session string.
+Securely copy its contents into `TELEGRAM_USER_SESSION` in `.env` or your
+deployment's secret settings, then remove the local session file when no longer
+needed. The file is git-ignored. You do not need to run the login command every
+time you start the bot.
 The AI provider settings are required for startup. Replace the example
 values in `.env.example` with real provider values. See the
 [operations guide](./docs/operations.md#configuration-and-secrets) and

@@ -1,5 +1,6 @@
 import { Bot, Context, InlineKeyboard } from 'grammy';
 import { loadConfig } from '../../config';
+import logger from '../../logger';
 import {
   getUserById,
   canAccessStore,
@@ -324,7 +325,18 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       const versionNumber = Number(versionText);
       if (!Number.isSafeInteger(versionNumber))
         return ctx.reply('This file version is unavailable.');
-      await permanentlyDeleteResourceVersion(resourceId, versionNumber, user.id);
+      try {
+        await permanentlyDeleteResourceVersion(resourceId, versionNumber, user.id);
+      } catch {
+        logger.error({
+          resourceId,
+          version: versionNumber,
+          msg: 'Failed to permanently delete resource version; it remains in the recycle bin',
+        });
+        return ctx.reply(
+          'Could not permanently delete this version. It remains in the recycle bin. Verify the owner account can delete messages in both Telegram channels, then retry.',
+        );
+      }
       return showRecycleBin(ctx);
     }
     if (data.startsWith('lib:purge-version:')) {

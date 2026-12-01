@@ -15,6 +15,7 @@ app.use(
     quietReqLogger: true,
     serializers: {
       req: (req) => ({ method: req.method }),
+      res: (res) => ({ statusCode: res.statusCode }),
     },
   }),
 );

@@ -8,6 +8,7 @@ const clientMocks = vi.hoisted(() => ({
   iterDialogs: vi.fn(),
   getEntity: vi.fn(),
   getMessages: vi.fn(),
+  deleteMessages: vi.fn(),
   iterMessages: vi.fn(),
   disconnect: vi.fn(),
 }));
@@ -171,5 +172,16 @@ describe('MTProto channel reader', () => {
 
     await expect(getChannelEntity('-1002222222222')).resolves.toEqual({ id: 456 });
     expect(clientMocks.getEntity).toHaveBeenCalledWith(-1002222222222);
+  });
+
+  it('deletes a channel message using the authenticated owner account', async () => {
+    process.env.TELEGRAM_USER_SESSION = 'authorized-session';
+    clientMocks.deleteMessages.mockResolvedValue({ pts: 1 });
+    const { deleteChannelMessage } = await import('../telegram/mtproto');
+
+    await expect(deleteChannelMessage('-1001234567890', 42)).resolves.toBeUndefined();
+    expect(clientMocks.deleteMessages).toHaveBeenCalledWith({ id: 123 }, [42], {
+      revoke: true,
+    });
   });
 });

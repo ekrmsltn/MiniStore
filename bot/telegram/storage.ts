@@ -10,6 +10,7 @@ import logger from '../logger';
 import { TelegramApiError } from '../errors';
 import {
   checkChannelReadAccess,
+  deleteChannelMessage,
   getChannelMessage,
   getMtprotoClient,
   hasChannelMessage,
@@ -311,12 +312,30 @@ export async function hasStoredFile(messageId: number): Promise<boolean> {
  */
 export async function deleteFile(messageId: number): Promise<boolean> {
   try {
-    await api.deleteMessage(config.storageChannelId, messageId);
-    logger.info({ messageId, msg: 'File deleted from Storage Channel' });
+    if (await api.deleteMessage(config.storageChannelId, messageId)) {
+      logger.info({ messageId, msg: 'File deleted from Storage Channel' });
+      return true;
+    }
+  } catch {
+    // The authenticated owner account can still delete messages the Bot API cannot.
+  }
+
+  logger.warn({
+    messageId,
+    msg: 'Bot API could not delete stored media; trying the authenticated channel account',
+  });
+  try {
+    await deleteChannelMessage(config.storageChannelId, messageId);
+    logger.info({ messageId, msg: 'File deleted from Storage Channel with MTProto' });
     return true;
-  } catch (err) {
-    logger.error({ err, messageId, msg: 'Failed to delete file from Storage Channel' });
-    throw new TelegramApiError(`Failed to delete file: ${(err as Error).message}`);
+  } catch {
+    logger.error({
+      messageId,
+      msg: 'Both Telegram deletion methods failed for stored media',
+    });
+    throw new TelegramApiError(
+      'Could not delete the stored file with either the Bot API or authenticated channel account',
+    );
   }
 }
 

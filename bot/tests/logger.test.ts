@@ -105,4 +105,37 @@ describe('error logging', () => {
     expect(redacted).toContain('access_token=[REDACTED]');
     expect(redacted).toContain('api_key=[REDACTED]');
   });
+
+  it('redacts credentials from URLs, authorization headers, and camel-case fields', () => {
+    const redacted = redactLogLine(
+      JSON.stringify({
+        message:
+          'http://api.telegram.org/bot123456:bot-secret/sendMessage https://alice:password@api.example.test/v1?apiKey=provider-secret&key=other-secret Authorization: Basic user:password; accessKey=private-access-key; jwt=eyJhbGciOi.test.signature',
+        headers: { authorization: 'Basic user:password' },
+        botToken: '123456:bot-secret',
+        apiHash: 'private-api-hash',
+        authKey: 'private-auth-key',
+      }),
+    );
+
+    expect(redacted).not.toContain('bot-secret');
+    expect(redacted).not.toContain('alice:password');
+    expect(redacted).not.toContain('provider-secret');
+    expect(redacted).not.toContain('other-secret');
+    expect(redacted).not.toContain('user:password');
+    expect(redacted).not.toContain('private-access-key');
+    expect(redacted).not.toContain('private-api-hash');
+    expect(redacted).not.toContain('private-auth-key');
+    expect(redacted).not.toContain('eyJhbGciOi.test.signature');
+  });
+
+  it('redacts short configured secrets without replacing them inside unrelated words', () => {
+    process.env.API_KEY = 'a+b';
+    const redacted = redactLogLine(
+      JSON.stringify({ message: 'Credential a+b failed; unrelated word cab remains.' }),
+    );
+
+    expect(redacted).not.toContain('a+b');
+    expect(redacted).toContain('cab');
+  });
 });

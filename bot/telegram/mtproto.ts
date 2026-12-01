@@ -103,7 +103,12 @@ export async function getChannelEntity(channelId: string) {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       lookupErrors.push(`${archived ? 'archived' : 'active'} dialogs: ${reason}`);
-      logger.warn({ err: error, channelId, archived, msg: 'Telegram channel dialog lookup failed' });
+      logger.warn({
+        err: error,
+        channelId,
+        archived,
+        msg: 'Telegram channel dialog lookup failed',
+      });
     }
   }
 
@@ -143,6 +148,12 @@ export async function getChannelMessage(channelId: string, messageId: number) {
   const channel = await getChannelEntity(channelId);
   const messages = await telegramClient.getMessages(channel, { ids: messageId });
   return messages[0];
+}
+
+export async function deleteChannelMessage(channelId: string, messageId: number): Promise<void> {
+  const telegramClient = await getMtprotoClient();
+  const channel = await getChannelEntity(channelId);
+  await telegramClient.deleteMessages(channel, [messageId], { revoke: true });
 }
 
 export async function checkChannelReadAccess(channelId: string): Promise<void> {

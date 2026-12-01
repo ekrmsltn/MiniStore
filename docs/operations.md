@@ -220,8 +220,11 @@ and posting permission before marking channel access ready.
 `TELEGRAM_USER_SESSION` is required to run the bot; it can remain blank only
 while generating the initial session.
 The Telegram account in that session must match `OWNER_ID`, belong to both
-channels, and be able to read their history. Archiving a channel only changes
-its folder in the owner's Telegram account; it does not prevent access. The
+channels, and be able to read their history. For permanent deletion, that
+account also needs channel permissions to delete messages in both channels;
+MiniStore falls back to this account when Bot API message deletion fails.
+Archiving a channel only changes its folder in the owner's Telegram account;
+it does not prevent access. The
 owner session checks archived and active dialogs, then its cached channel
 entities. Startup validates required credentials, webhook URL and secret,
 channel IDs, owner ID, API ID, and port format before contacting Telegram.
@@ -246,11 +249,15 @@ during initial setup, after dependency changes, or after removing
 `node_modules`; it is not required for every bot start.
 
 `npm run mtproto:login` interactively signs in the Telegram account, verifies
-that it matches `OWNER_ID`, and prints the owner session string. Copy that
-string into `TELEGRAM_USER_SESSION` in the repository-root `.env` or a secret
-manager. Keep it secret; do not commit it, put it in logs, or share it. This
-login step is not part of routine startup. Repeat it only if the session is
-revoked or you need to authenticate a different owner account.
+that it matches `OWNER_ID`, and saves the owner session to
+`.telegram-user-session` in the repository root with owner-only permissions.
+The phone number, login code, and 2FA password prompts do not echo typed input,
+and the command does not print the session. Securely copy the file contents into
+`TELEGRAM_USER_SESSION` in the repository-root `.env` or a secret manager, then
+remove the local session file when no longer needed. The file is git-ignored.
+Keep the session secret; do not put it in logs or share it. This login step is
+not part of routine startup. Repeat it only if the session is revoked or you
+need to authenticate a different owner account.
 
 Keep application logs access-controlled. HTTP access logs include the request
 method and response metadata but omit request URLs, headers, and bodies. The
@@ -595,6 +602,7 @@ Unauthorized`, Telegram rejected `BOT_TOKEN`: replace it with the current
   service is changing the bot's webhook configuration. Startup does not accept
   updates until webhook registration succeeds.
 - **Uploads fail:** verify the bot can post to both channels; each file must be at most 50 MB and comply with Telegram limits.
+- **Permanent deletion fails:** confirm the owner account in `TELEGRAM_USER_SESSION` is still an administrator with permission to delete messages in the relevant channel. The bot tries its Bot API first and falls back to the owner account's MTProto session.
 - **Downloads fail:** check that the referenced Storage Channel message still exists and that the owner session can read it.
 - **Health returns 503:** check whether startup is still retrying Management/Storage Channel access,
   webhook registration, or index recovery. Inspect logs for the failing layer; a malformed entity

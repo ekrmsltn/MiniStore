@@ -12,7 +12,9 @@ Complete the initial setup in the [operations guide](./operations.md):
   bot as an administrator with permission to post in both channels, or make
   it the channel creator.
 - Generate and configure `TELEGRAM_USER_SESSION` for the owner MTProto
-  account.
+  account. The account must be able to read both channel histories and delete
+  messages in both channels for permanent deletion; MiniStore uses it as a
+  fallback when Bot API message deletion fails.
 - Configure a working AI provider.
 - Set the environment variables listed below in the platform's protected
   environment/secrets settings. Do not commit credentials or add `.env` to the

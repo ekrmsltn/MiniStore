@@ -10,7 +10,12 @@ import { loadConfig } from '../config';
 import logger from '../logger';
 import { Entity, EntityType, isVisibility } from '../models';
 import { TelegramApiError } from '../errors';
-import { checkChannelReadAccess, getChannelMessage, iterateChannelHistory } from './mtproto';
+import {
+  checkChannelReadAccess,
+  deleteChannelMessage,
+  getChannelMessage,
+  iterateChannelHistory,
+} from './mtproto';
 import { assertBotCanPostInChannel } from './channel-access';
 
 const config = loadConfig();
@@ -77,12 +82,30 @@ export async function editEntity(messageId: number, entity: Entity): Promise<boo
  */
 export async function deleteEntity(messageId: number): Promise<boolean> {
   try {
-    await api.deleteMessage(config.managementChannelId, messageId);
-    logger.info({ messageId, msg: 'Entity deleted from Management Channel' });
+    if (await api.deleteMessage(config.managementChannelId, messageId)) {
+      logger.info({ messageId, msg: 'Entity deleted from Management Channel' });
+      return true;
+    }
+  } catch {
+    // The authenticated owner account can still delete messages the Bot API cannot.
+  }
+
+  logger.warn({
+    messageId,
+    msg: 'Bot API could not delete the entity; trying the authenticated channel account',
+  });
+  try {
+    await deleteChannelMessage(config.managementChannelId, messageId);
+    logger.info({ messageId, msg: 'Entity deleted from Management Channel with MTProto' });
     return true;
-  } catch (err) {
-    logger.error({ err, messageId, msg: 'Failed to delete entity from Management Channel' });
-    throw new TelegramApiError(`Failed to delete entity: ${(err as Error).message}`);
+  } catch {
+    logger.error({
+      messageId,
+      msg: 'Both Telegram deletion methods failed for the Management Channel entity',
+    });
+    throw new TelegramApiError(
+      'Could not delete the entity with either the Bot API or authenticated channel account',
+    );
   }
 }
 
