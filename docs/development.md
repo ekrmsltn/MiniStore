@@ -123,15 +123,15 @@ service. Each persisted entity is a JSON message in the Management Channel.
 The in-memory index is reconstructed from that history at startup and can be
 rebuilt later; it is a cache, not the source of truth.
 
-| Entity             | Purpose                                                                 |
-| ------------------ | ----------------------------------------------------------------------- |
-| `user`             | Telegram identity, role, status, permissions, and favorites             |
-| `folder`           | Folder name, parent, visibility, creator, and soft-delete state       |
-| `resource`         | File metadata, visibility, Storage Channel references, version, and counters |
-| `resource_version` | Historical file metadata and Storage Channel references                 |
-| `audit`            | Actor, action, target, metadata, and timestamp                          |
-| `session`          | Legacy record accepted for reading historical channel messages          |
-| `assistant_usage`  | Per-account request timestamps and fixed quota-window start             |
+| Entity             | Purpose                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `user`             | Telegram identity, role, status, permissions, and favorites                          |
+| `folder`           | Folder name, parent, visibility, creator, and soft-delete state                      |
+| `resource`         | File metadata, visibility, Storage Channel references, version, and counters         |
+| `resource_version` | Historical file metadata, Storage Channel references, and optional recycle-bin state |
+| `audit`            | Actor, action, target, metadata, and timestamp                                       |
+| `session`          | Legacy record accepted for reading historical channel messages                       |
+| `assistant_usage`  | Per-account request timestamps and fixed quota-window start                          |
 
 Media is stored separately as messages in the Storage Channel. A resource
 refers to a storage message ID and Telegram file ID. Do not delete or repost a

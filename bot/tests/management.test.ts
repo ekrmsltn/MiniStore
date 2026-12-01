@@ -141,6 +141,55 @@ describe('Management channel persistence', () => {
     await expect(getAllEntityRecords()).resolves.toEqual([{ entity: version, messageId: 13 }]);
   });
 
+  it('accepts soft-deleted version records with a deletion timestamp', async () => {
+    const version = {
+      type: 'resource_version',
+      id: 'resource_version:def456-1',
+      resourceId: 'resource:def456',
+      version: 1,
+      fileName: 'document.pdf',
+      fileType: 'application/pdf',
+      fileSize: 1024,
+      storageMessageId: 42,
+      storageFileId: 'telegram-file-id',
+      uploaderId: 12345,
+      isDeleted: true,
+      deletedAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    mtprotoMocks.iterateChannelHistory.mockImplementation(async function* () {
+      yield { id: 23, message: JSON.stringify(version) };
+    });
+
+    const { getAllEntityRecords } = await import('../telegram/management');
+    await expect(getAllEntityRecords()).resolves.toEqual([{ entity: version, messageId: 23 }]);
+  });
+
+  it('rejects soft-deleted version records without a deletion timestamp', async () => {
+    const version = {
+      type: 'resource_version',
+      id: 'resource_version:def456-1',
+      resourceId: 'resource:def456',
+      version: 1,
+      fileName: 'document.pdf',
+      fileType: 'application/pdf',
+      fileSize: 1024,
+      storageMessageId: 42,
+      storageFileId: 'telegram-file-id',
+      uploaderId: 12345,
+      isDeleted: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    mtprotoMocks.iterateChannelHistory.mockImplementation(async function* () {
+      yield { id: 24, message: JSON.stringify(version) };
+    });
+
+    const { getAllEntityRecords } = await import('../telegram/management');
+    await expect(getAllEntityRecords()).rejects.toThrow('not a valid MiniStore entity');
+  });
+
   it('fails closed on malformed entity-shaped channel messages', async () => {
     mtprotoMocks.iterateChannelHistory.mockImplementation(async function* () {
       yield { id: 10, message: '{"type":"user","id":' };

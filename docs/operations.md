@@ -255,9 +255,10 @@ revoked or you need to authenticate a different owner account.
 Keep application logs access-controlled. HTTP access logs include the request
 method and response metadata but omit request URLs, headers, and bodies. The
 logger redacts configured credentials and Telegram identifier fields,
-including bot tokens embedded in Bot API URLs. Redaction reduces accidental
-exposure but does not make logs public-safe: review logs for message content
-or other personal/operational data before sharing them.
+authorization credentials, bearer tokens, credential parameters, contextual
+Telegram IDs in error text, and bot tokens embedded in Bot API URLs. Redaction
+reduces accidental exposure but does not make logs public-safe: review logs
+for message content or other personal/operational data before sharing them.
 
 MiniStore handles commands, callbacks, and files only in private chats. Group
 messages and callbacks are not processed; users are directed to open a private

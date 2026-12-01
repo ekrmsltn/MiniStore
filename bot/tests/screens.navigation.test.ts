@@ -23,6 +23,7 @@ describe('Store screen navigation', () => {
     getChildFolders: vi.fn(),
     getRootFolders: vi.fn(),
     getResources: vi.fn(),
+    getResource: vi.fn(),
     isInitialized: vi.fn(() => true),
   };
   const users = {
@@ -39,16 +40,23 @@ describe('Store screen navigation', () => {
   beforeEach(() => {
     setupEnv();
     vi.resetModules();
+    permissions.hasPermission.mockReset().mockReturnValue(false);
     index.getFolder.mockImplementation((id: string) =>
       [root, parent, current].find((folder) => folder.id === id),
     );
     index.getChildFolders.mockReturnValue([]);
     index.getRootFolders.mockReturnValue([]);
     index.getResources.mockReturnValue([resource]);
+    index.getResource.mockImplementation((id: string) =>
+      id === resource.id ? resource : undefined,
+    );
     users.getUserById.mockReturnValue({ favorites: [resource.id] });
     vi.doMock('../telegram/index', () => ({ index }));
     vi.doMock('../services/users', () => users);
     vi.doMock('../services/resources', () => ({
+      getAllResources: () => [],
+      getDeletedResources: () => [],
+      getDeletedResourceVersions: vi.fn(() => []),
       getResource: (id: string) => (id === resource.id ? resource : undefined),
       getResourceVersions: () => [],
       searchResources: () => [resource],
@@ -58,6 +66,7 @@ describe('Store screen navigation', () => {
     vi.doMock('../services/assistant', () => ({ isAssistantConfigured: () => false }));
     vi.doMock('../services/folders', () => ({
       getFolderBreadcrumb: () => [root, parent, current],
+      getDeletedFolders: () => [],
     }));
     vi.doMock('../telegram/storage', () => ({ formatFileSize: () => '1 KB' }));
   });
@@ -111,5 +120,44 @@ describe('Store screen navigation', () => {
         button.callback_data?.startsWith('lib:resource:'),
       );
     expect(favoriteButton.callback_data).toBe('lib:resource:file|lib:favorites');
+  });
+
+  it('lists deleted historical versions with individual restore actions', async () => {
+    permissions.hasPermission.mockImplementation(
+      (_telegramId: number, permission: string) => permission === 'delete_resources',
+    );
+    const deletedVersion = {
+      type: 'resource_version',
+      id: 'resource_version:file-1',
+      resourceId: resource.id,
+      version: 1,
+      fileName: 'Old document.pdf',
+      fileType: resource.fileType,
+      fileSize: resource.fileSize,
+      storageMessageId: 99,
+      storageFileId: 'old-file-id',
+      uploaderId: 12345,
+      isDeleted: true,
+      deletedAt: '2026-01-01T00:00:00.000Z',
+      createdAt: resource.createdAt,
+      updatedAt: resource.updatedAt,
+    };
+    const { getDeletedResourceVersions } = await import('../services/resources');
+    vi.mocked(getDeletedResourceVersions).mockReturnValue([deletedVersion] as never);
+    const { showRecycleBin } = await import('../handlers/screens/admin');
+    const ctx = {
+      from: { id: 12345 },
+      reply: vi.fn(),
+    };
+
+    await showRecycleBin(ctx as never);
+
+    const buttons = ctx.reply.mock.calls[0][1].reply_markup.inline_keyboard.flat();
+    expect(buttons.map((button: { callback_data?: string }) => button.callback_data)).toContain(
+      'lib:trash-version:file:1',
+    );
+    expect(buttons.map((button: { callback_data?: string }) => button.callback_data)).toContain(
+      'lib:restore-version:file:1',
+    );
   });
 });

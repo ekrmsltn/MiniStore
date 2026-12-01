@@ -201,7 +201,12 @@ function isEntityRecord(value: unknown): value is Entity {
         Number(record.storageMessageId) > 0 &&
         typeof record.storageFileId === 'string' &&
         typeof record.uploaderId === 'number' &&
-        Number.isSafeInteger(record.uploaderId)
+        Number.isSafeInteger(record.uploaderId) &&
+        (record.isDeleted === undefined || typeof record.isDeleted === 'boolean') &&
+        (record.deletedAt === undefined ||
+          record.deletedAt === null ||
+          typeof record.deletedAt === 'string') &&
+        (record.isDeleted !== true || typeof record.deletedAt === 'string')
       );
     case 'audit':
       return (

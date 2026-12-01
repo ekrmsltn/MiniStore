@@ -241,12 +241,17 @@ export async function showResource(
     safeVersionPage * versionPageSize,
     (safeVersionPage + 1) * versionPageSize,
   )) {
-    keyboard
-      .text(
-        `⬇️ v${version.version} · ${version.fileName}`.slice(0, 60),
-        `lib:download-version:${resourceToken}:${version.version}`,
-      )
-      .row();
+    keyboard.text(
+      `⬇️ v${version.version} · ${version.fileName}`.slice(0, 60),
+      `lib:download-version:${resourceToken}:${version.version}`,
+    );
+    if (hasPermission(telegramId, 'delete_resources')) {
+      keyboard.text(
+        '🗑️',
+        `lib:version-delete:${resourceToken}:${version.version}:${safeVersionPage}`,
+      );
+    }
+    keyboard.row();
   }
   if (versionPageCount > 1) {
     if (safeVersionPage > 0) {

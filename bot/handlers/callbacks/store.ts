@@ -16,6 +16,9 @@ import {
   deleteResource,
   getResource,
   getResourceVersion,
+  deleteResourceVersion,
+  restoreResourceVersion,
+  permanentlyDeleteResourceVersion,
   trackDownload,
   restoreResource,
   permanentDeleteResource,
@@ -214,6 +217,147 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
         resourceIdFromToken(resourceToken),
         undefined,
         Number(pageText || 0),
+      );
+    }
+    if (data.startsWith('lib:version-delete-confirm:')) {
+      if (!hasPermission(user.id, 'delete_resources')) {
+        return ctx.reply('You do not have permission to delete file versions.');
+      }
+      const [, , resourceToken, versionText, pageText] = data.split(':');
+      const resourceId = resourceIdFromToken(resourceToken);
+      const versionNumber = Number(versionText);
+      const resource = getResource(resourceId);
+      const version =
+        Number.isSafeInteger(versionNumber) && resource
+          ? getResourceVersion(resourceId, versionNumber)
+          : undefined;
+      if (!resource || resource.isDeleted || !canAccessResource(user.id, resource) || !version) {
+        return ctx.reply('This file version is unavailable.');
+      }
+      await deleteResourceVersion(resourceId, versionNumber, user.id);
+      const page = Number(pageText || 0);
+      return showResource(ctx, resourceId, undefined, Number.isSafeInteger(page) ? page : 0);
+    }
+    if (data.startsWith('lib:version-delete:')) {
+      if (!hasPermission(user.id, 'delete_resources')) {
+        return ctx.reply('You do not have permission to delete file versions.');
+      }
+      const [, , resourceToken, versionText, pageText] = data.split(':');
+      const resourceId = resourceIdFromToken(resourceToken);
+      const versionNumber = Number(versionText);
+      const resource = getResource(resourceId);
+      const version =
+        Number.isSafeInteger(versionNumber) && resource
+          ? getResourceVersion(resourceId, versionNumber)
+          : undefined;
+      if (!resource || resource.isDeleted || !canAccessResource(user.id, resource) || !version) {
+        return ctx.reply('This file version is unavailable.');
+      }
+      const keyboard = new InlineKeyboard()
+        .text(
+          'Move version to recycle bin',
+          `lib:version-delete-confirm:${resourceId.slice('resource:'.length)}:${versionNumber}:${pageText || 0}`,
+        )
+        .row()
+        .text(
+          'Cancel',
+          `lib:version-page:${resourceId.slice('resource:'.length)}:${pageText || 0}`,
+        );
+      return renderScreen(
+        ctx,
+        `Move version ${versionNumber} (${version.fileName}) to the recycle bin? The current file and other versions will remain.`,
+        keyboard,
+      );
+    }
+    if (data.startsWith('lib:trash-version:')) {
+      if (!hasPermission(user.id, 'delete_resources')) {
+        return ctx.reply('You do not have permission to manage the recycle bin.');
+      }
+      const [, , resourceToken, versionText] = data.split(':');
+      const resourceId = resourceIdFromToken(resourceToken);
+      const versionNumber = Number(versionText);
+      const resource = getResource(resourceId);
+      const version =
+        Number.isSafeInteger(versionNumber) && resource
+          ? index
+              .getResourceVersions(resourceId)
+              .find((item) => item.version === versionNumber && item.isDeleted)
+          : undefined;
+      if (!resource || resource.isDeleted || !canAccessResource(user.id, resource) || !version) {
+        return ctx.reply('This file version is unavailable.');
+      }
+      const keyboard = new InlineKeyboard()
+        .text(
+          '♻️ Restore version',
+          `lib:restore-version:${resourceId.slice('resource:'.length)}:${versionNumber}`,
+        )
+        .text(
+          'Delete permanently',
+          `lib:purge-version:${resourceId.slice('resource:'.length)}:${versionNumber}`,
+        )
+        .row()
+        .text('← Recycle bin', 'admin:recycle');
+      return renderScreen(
+        ctx,
+        `🗑️ ${resource.title} · v${version.version}\n${version.fileName}\nDeleted ${version.deletedAt ?? 'date unavailable'}`,
+        keyboard,
+      );
+    }
+    if (data.startsWith('lib:restore-version:')) {
+      if (!hasPermission(user.id, 'delete_resources')) {
+        return ctx.reply('You do not have permission to restore file versions.');
+      }
+      const [, , resourceToken, versionText] = data.split(':');
+      const resourceId = resourceIdFromToken(resourceToken);
+      const versionNumber = Number(versionText);
+      if (!Number.isSafeInteger(versionNumber))
+        return ctx.reply('This file version is unavailable.');
+      await restoreResourceVersion(resourceId, versionNumber, user.id);
+      return showRecycleBin(ctx);
+    }
+    if (data.startsWith('lib:purge-version-confirm:')) {
+      if (!hasPermission(user.id, 'delete_resources')) {
+        return ctx.reply('You do not have permission to permanently delete file versions.');
+      }
+      const [, , resourceToken, versionText] = data.split(':');
+      const resourceId = resourceIdFromToken(resourceToken);
+      const versionNumber = Number(versionText);
+      if (!Number.isSafeInteger(versionNumber))
+        return ctx.reply('This file version is unavailable.');
+      await permanentlyDeleteResourceVersion(resourceId, versionNumber, user.id);
+      return showRecycleBin(ctx);
+    }
+    if (data.startsWith('lib:purge-version:')) {
+      if (!hasPermission(user.id, 'delete_resources')) {
+        return ctx.reply('You do not have permission to permanently delete file versions.');
+      }
+      const [, , resourceToken, versionText] = data.split(':');
+      const resourceId = resourceIdFromToken(resourceToken);
+      const versionNumber = Number(versionText);
+      const resource = getResource(resourceId);
+      const version =
+        Number.isSafeInteger(versionNumber) && resource
+          ? index
+              .getResourceVersions(resourceId)
+              .find((item) => item.version === versionNumber && item.isDeleted)
+          : undefined;
+      if (!resource || resource.isDeleted || !canAccessResource(user.id, resource) || !version) {
+        return ctx.reply('This file version is unavailable.');
+      }
+      const keyboard = new InlineKeyboard()
+        .text(
+          'Confirm permanent deletion',
+          `lib:purge-version-confirm:${resourceId.slice('resource:'.length)}:${versionNumber}`,
+        )
+        .row()
+        .text(
+          'Cancel',
+          `lib:trash-version:${resourceId.slice('resource:'.length)}:${versionNumber}`,
+        );
+      return renderScreen(
+        ctx,
+        `Permanently delete version ${versionNumber} of "${resource.title}"? This cannot be undone.`,
+        keyboard,
       );
     }
     if (data.startsWith('lib:favorite:')) {

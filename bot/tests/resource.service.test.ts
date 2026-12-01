@@ -331,6 +331,98 @@ describe('Resource service', () => {
     });
   });
 
+  it('moves an individual historical version to the recycle bin without deleting its media', async () => {
+    const resource = createMockResource({ version: 2 });
+    const version = {
+      type: 'resource_version' as const,
+      id: 'resource_version:def456-1',
+      resourceId: resource.id,
+      version: 1,
+      fileName: 'previous-document.pdf',
+      fileType: resource.fileType,
+      fileSize: resource.fileSize,
+      storageMessageId: 41,
+      storageFileId: 'old-telegram-file-id',
+      uploaderId: resource.uploaderId,
+      createdAt: resource.createdAt,
+      updatedAt: resource.updatedAt,
+    };
+    index.getResource.mockReturnValue(resource);
+    index.getResourceVersions.mockReturnValue([version]);
+    index.updateEntity.mockImplementation(async (entity) => {
+      if (entity.type === 'resource_version') index.getResourceVersions.mockReturnValue([entity]);
+    });
+    const { deleteResourceVersion, getResourceVersions } = await import('../services/resources');
+
+    const deleted = await deleteResourceVersion(resource.id, 1, 54321);
+
+    expect(deleted).toMatchObject({ isDeleted: true, deletedAt: expect.any(String) });
+    expect(index.updateEntity).toHaveBeenCalledWith(
+      expect.objectContaining({ id: version.id, isDeleted: true }),
+    );
+    expect(storage.deleteFile).not.toHaveBeenCalled();
+    expect(getResourceVersions(resource.id).map((item) => item.version)).toEqual([2]);
+  });
+
+  it('restores a soft-deleted historical version', async () => {
+    const resource = createMockResource({ version: 2 });
+    const version = {
+      type: 'resource_version' as const,
+      id: 'resource_version:def456-1',
+      resourceId: resource.id,
+      version: 1,
+      fileName: 'previous-document.pdf',
+      fileType: resource.fileType,
+      fileSize: resource.fileSize,
+      storageMessageId: 41,
+      storageFileId: 'old-telegram-file-id',
+      uploaderId: resource.uploaderId,
+      isDeleted: true,
+      deletedAt: '2026-01-01T00:00:00.000Z',
+      createdAt: resource.createdAt,
+      updatedAt: resource.updatedAt,
+    };
+    index.getResource.mockReturnValue(resource);
+    index.getResourceVersions.mockReturnValue([version]);
+    index.updateEntity.mockImplementation(async (entity) => {
+      if (entity.type === 'resource_version') index.getResourceVersions.mockReturnValue([entity]);
+    });
+    const { restoreResourceVersion, getResourceVersions } = await import('../services/resources');
+
+    const restored = await restoreResourceVersion(resource.id, 1, 54321);
+    expect(restored).toMatchObject({ isDeleted: false, deletedAt: null });
+    expect(getResourceVersions(resource.id).map((item) => item.version)).toEqual([1, 2]);
+  });
+
+  it('permanently deletes only a soft-deleted historical version', async () => {
+    const resource = createMockResource({ version: 2 });
+    const version = {
+      type: 'resource_version' as const,
+      id: 'resource_version:def456-1',
+      resourceId: resource.id,
+      version: 1,
+      fileName: 'previous-document.pdf',
+      fileType: resource.fileType,
+      fileSize: resource.fileSize,
+      storageMessageId: 41,
+      storageFileId: 'old-telegram-file-id',
+      uploaderId: resource.uploaderId,
+      isDeleted: true,
+      deletedAt: '2026-01-01T00:00:00.000Z',
+      createdAt: resource.createdAt,
+      updatedAt: resource.updatedAt,
+    };
+    index.getResource.mockReturnValue(resource);
+    index.getResourceVersions.mockReturnValue([version]);
+    storage.hasStoredFile.mockResolvedValue(true);
+    storage.deleteFile.mockResolvedValue(true);
+    const { permanentlyDeleteResourceVersion } = await import('../services/resources');
+
+    await permanentlyDeleteResourceVersion(resource.id, 1, 54321);
+    expect(storage.deleteFile).toHaveBeenCalledExactlyOnceWith(version.storageMessageId);
+    expect(index.deleteEntity).toHaveBeenCalledExactlyOnceWith(version.id);
+  });
+
   it('deletes every retained version file when permanently deleting a resource', async () => {
     const resource = createMockResource({ isDeleted: true });
     const previousVersion = {
@@ -358,6 +450,43 @@ describe('Resource service', () => {
     expect(storage.deleteFile.mock.calls.map(([messageId]) => messageId)).toEqual([42, 41]);
     expect(index.deleteEntity).toHaveBeenNthCalledWith(1, previousVersion.id);
     expect(index.deleteEntity).toHaveBeenNthCalledWith(2, resource.id);
+  });
+
+  it('purges many version files with bounded concurrency', async () => {
+    const resource = createMockResource({ isDeleted: true });
+    const previousVersions = Array.from({ length: 8 }, (_, position) => ({
+      type: 'resource_version' as const,
+      id: `resource_version:def456-${position + 1}`,
+      resourceId: resource.id,
+      version: position + 1,
+      fileName: resource.title,
+      fileType: resource.fileType,
+      fileSize: resource.fileSize,
+      storageMessageId: 100 + position,
+      storageFileId: `old-telegram-file-id-${position + 1}`,
+      uploaderId: resource.uploaderId,
+      createdAt: resource.createdAt,
+      updatedAt: resource.updatedAt,
+    }));
+    let activeChecks = 0;
+    let maximumConcurrentChecks = 0;
+    index.getResource.mockReturnValue(resource);
+    index.getResourceVersions.mockReturnValue(previousVersions);
+    storage.hasStoredFile.mockImplementation(async () => {
+      activeChecks += 1;
+      maximumConcurrentChecks = Math.max(maximumConcurrentChecks, activeChecks);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      activeChecks -= 1;
+      return true;
+    });
+    storage.deleteFile.mockResolvedValue(true);
+    const { permanentDeleteResource } = await import('../services/resources');
+
+    await permanentDeleteResource(resource.id, 12345);
+
+    expect(maximumConcurrentChecks).toBe(4);
+    expect(storage.deleteFile).toHaveBeenCalledTimes(9);
+    expect(index.deleteEntity).toHaveBeenCalledWith(resource.id);
   });
 
   it('does not remove a new file if audit persistence fails after the resource update commits', async () => {

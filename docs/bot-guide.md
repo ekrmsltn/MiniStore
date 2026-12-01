@@ -131,8 +131,11 @@ not remove saved files or metadata.
 
 An administrator with `upload_resources` can start a version upload from a
 resource's details screen. Version uploads accept one file per action. The
-previous version remains available for download until the resource is
-permanently deleted. All versions use the resource's current visibility.
+previous version remains available for download until it is moved to the
+recycle bin or permanently deleted. Administrators with `delete_resources` can
+move an individual historical version to the recycle bin from the resource
+details screen; the current version cannot be deleted independently. All
+versions use the resource's current visibility.
 
 ### If an upload reports an error
 
@@ -208,9 +211,12 @@ accounts. Deleting, restoring, or permanently deleting folders requires both
 
 ## Recycle bin and permanent deletion
 
-Administrators with `delete_resources` can move resources to the recycle bin
-and restore them. Permanent deletion cannot be undone: it removes the stored
-media messages and resource version records. Folder deletion applies to
+Administrators with `delete_resources` can move resources and individual
+historical versions to the recycle bin and restore them. A deleted version is
+hidden from the resource's version list and downloads until restored.
+Permanently deleting one version removes only that version's stored media and
+record. Permanently deleting a resource removes the resource and all of its
+versions. Permanent deletion cannot be undone. Folder deletion applies to
 active contents within that folder tree and requires the additional
 folder-management permission. Restoring that folder restores only the folders
 and files that were moved to the recycle bin as part of that same folder

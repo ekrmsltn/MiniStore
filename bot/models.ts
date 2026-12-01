@@ -98,6 +98,8 @@ export interface ResourceVersionEntity extends BaseEntity {
   storageMessageId: number;
   storageFileId: string;
   uploaderId: number;
+  isDeleted?: boolean;
+  deletedAt?: string | null;
 }
 
 export interface AuditEntity extends BaseEntity {

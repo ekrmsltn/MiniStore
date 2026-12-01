@@ -69,4 +69,40 @@ describe('error logging', () => {
 
     expect(redactLogLine(line)).not.toContain('private-webhook-secret-value');
   });
+
+  it('redacts authorization credentials and IDs embedded in free-form error messages', () => {
+    const line = JSON.stringify({
+      err: {
+        message:
+          'Authorization: Bearer eyJhbGciOi.test.signature; telegramId=987654321; peer_id=-1001234567890; API_ID=123',
+      },
+      details: {
+        authorization: 'Bearer another-sensitive-value',
+        refreshToken: 'another-refresh-token',
+      },
+    });
+
+    const redacted = redactLogLine(line);
+
+    expect(redacted).not.toContain('eyJhbGciOi.test.signature');
+    expect(redacted).not.toContain('987654321');
+    expect(redacted).not.toContain('-1001234567890');
+    expect(redacted).not.toContain('API_ID=123');
+    expect(redacted).not.toContain('another-sensitive-value');
+    expect(redacted).not.toContain('another-refresh-token');
+    expect(redacted).toContain('telegramId=[ID]');
+  });
+
+  it('redacts credential parameters embedded in log messages', () => {
+    const redacted = redactLogLine(
+      JSON.stringify({
+        msg: 'Request failed?access_token=secret-value&next=ok api_key=other-secret',
+      }),
+    );
+
+    expect(redacted).not.toContain('secret-value');
+    expect(redacted).not.toContain('other-secret');
+    expect(redacted).toContain('access_token=[REDACTED]');
+    expect(redacted).toContain('api_key=[REDACTED]');
+  });
 });

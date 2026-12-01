@@ -6,6 +6,11 @@
 import pino from 'pino';
 
 const telegramBotApiUrl = /https:\/\/api\.telegram\.org\/bot[^/\s"'`]+/g;
+const bearerCredential = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
+const credentialParameter =
+  /((?:^|[?&\s"'`{,])(?:authorization|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|token|secret|password|session)=)[^&\s"'`},]+/gi;
+const contextualTelegramId =
+  /\b((?:telegram\s+)?(?:user|chat|channel|owner|actor|target|message|file|account|peer|telegram|api)(?:[_\s-]?id))\s*[:=#]?\s*(-?\d{3,})\b/gi;
 
 const REDACTED = '[REDACTED]';
 const REDACTED_ID = '[ID]';
@@ -21,6 +26,10 @@ function getConfiguredValues(pattern: RegExp): string[] {
 
 function redactString(value: string): string {
   let redacted = value.replace(telegramBotApiUrl, 'https://api.telegram.org/bot[REDACTED]');
+  redacted = redacted
+    .replace(bearerCredential, 'Bearer [REDACTED]')
+    .replace(credentialParameter, '$1[REDACTED]')
+    .replace(contextualTelegramId, '$1=[ID]');
   const sensitiveValues = [
     ...getConfiguredValues(/TOKEN|SECRET|PASSWORD|SESSION|API_HASH|API_KEY/i),
     ...getConfiguredValues(/(?:^|_)(?:API_ID|OWNER_ID|STORAGE_CHANNEL_ID|MANAGEMENT_CHANNEL_ID)$/i),
@@ -37,7 +46,14 @@ function isIdentifierKey(key: string): boolean {
 }
 
 function redactValue(value: unknown, key?: string): unknown {
-  if (key && /token|secret|password|session|api.?hash|api.?key/i.test(key)) return REDACTED;
+  if (
+    key &&
+    /token|secret|password|session|api.?hash|api.?key|authorization|cookie|credential|private.?key|passphrase/i.test(
+      key,
+    )
+  ) {
+    return REDACTED;
+  }
   if (key && isIdentifierKey(key)) return REDACTED_ID;
   if (typeof value === 'string') return redactString(value);
   if (Array.isArray(value)) return value.map((item) => redactValue(item));

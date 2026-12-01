@@ -1,7 +1,11 @@
 import { Context, InlineKeyboard } from 'grammy';
 import { loadConfig } from '../../config';
 import { getUserById, getAllUsers, getPendingRequests } from '../../services/users';
-import { getAllResources, getDeletedResources } from '../../services/resources';
+import {
+  getAllResources,
+  getDeletedResources,
+  getDeletedResourceVersions,
+} from '../../services/resources';
 import { getDeletedFolders } from '../../services/folders';
 import { getAssistantUsageOverview } from '../../services/assistant';
 import { AVAILABLE_PERMISSIONS, hasPermission } from '../../services/permissions';
@@ -135,6 +139,7 @@ export async function showRecycleBin(ctx: Context, page = 0): Promise<void> {
       (!resource.folderId || !index.getFolder(resource.folderId)?.isDeleted) &&
       canAccessResource(telegramId, resource),
   );
+  const versions = getDeletedResourceVersions(telegramId);
   const folders = hasPermission(telegramId, 'manage_folders')
     ? getDeletedFolders().filter((folder) => canAccessFolder(telegramId, folder.id))
     : [];
@@ -145,21 +150,42 @@ export async function showRecycleBin(ctx: Context, page = 0): Promise<void> {
       id: resource.id,
       name: resource.title,
     })),
+    ...versions.map((version) => {
+      const resource = index.getResource(version.resourceId);
+      return {
+        kind: 'version' as const,
+        id: version.id,
+        resourceId: version.resourceId,
+        version: version.version,
+        name: `${resource?.title ?? 'File'} · v${version.version} · ${version.fileName}`,
+      };
+    }),
   ];
   const pageSize = 8;
   const pageCount = Math.max(1, Math.ceil(entries.length / pageSize));
   const safePage = Math.min(Math.max(0, page), pageCount - 1);
   const keyboard = new InlineKeyboard();
   for (const entry of entries.slice(safePage * pageSize, (safePage + 1) * pageSize)) {
-    const isFolder = entry.kind === 'folder';
-    const token = entry.id.slice(isFolder ? 'folder:'.length : 'resource:'.length);
-    keyboard
-      .text(
-        `${isFolder ? '📁' : '📄'} ${entry.name}`.slice(0, 45),
-        `lib:trash-${entry.kind}:${token}`,
-      )
-      .text('Restore', `lib:restore-${entry.kind}:${token}`)
-      .row();
+    if (entry.kind === 'version') {
+      const resourceToken = entry.resourceId.slice('resource:'.length);
+      keyboard
+        .text(
+          `🗑️ ${entry.name}`.slice(0, 45),
+          `lib:trash-version:${resourceToken}:${entry.version}`,
+        )
+        .text('Restore', `lib:restore-version:${resourceToken}:${entry.version}`)
+        .row();
+    } else {
+      const isFolder = entry.kind === 'folder';
+      const token = entry.id.slice(isFolder ? 'folder:'.length : 'resource:'.length);
+      keyboard
+        .text(
+          `${isFolder ? '📁' : '📄'} ${entry.name}`.slice(0, 45),
+          `lib:trash-${entry.kind}:${token}`,
+        )
+        .text('Restore', `lib:restore-${entry.kind}:${token}`)
+        .row();
+    }
   }
   if (safePage > 0) keyboard.text('‹ Previous', `admin:recycle:${safePage - 1}`);
   if (safePage + 1 < pageCount) keyboard.text('Next ›', `admin:recycle:${safePage + 1}`);
@@ -168,7 +194,7 @@ export async function showRecycleBin(ctx: Context, page = 0): Promise<void> {
   await renderScreen(
     ctx,
     entries.length
-      ? `🗑️ Recycle Bin\n${folders.length} folder tree${folders.length === 1 ? '' : 's'} · ${resources.length} deleted file${resources.length === 1 ? '' : 's'}${pageCount > 1 ? ` · page ${safePage + 1}/${pageCount}` : ''}`
+      ? `🗑️ Recycle Bin\n${folders.length} folder tree${folders.length === 1 ? '' : 's'} · ${resources.length} deleted file${resources.length === 1 ? '' : 's'} · ${versions.length} deleted version${versions.length === 1 ? '' : 's'}${pageCount > 1 ? ` · page ${safePage + 1}/${pageCount}` : ''}`
       : 'Recycle Bin is empty.',
     keyboard,
   );

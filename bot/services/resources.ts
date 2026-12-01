@@ -26,6 +26,7 @@ import {
 const creatingFileIds = new Set<string>();
 const versioningResourceIds = new Set<string>();
 const resourceMutationLocks = new Map<string, Promise<void>>();
+const RESOURCE_PURGE_CONCURRENCY = 4;
 
 /**
  * Create a new resource record.
@@ -364,6 +365,17 @@ export function getDeletedResources(): ResourceEntity[] {
   return index.getResources().filter((r) => r.isDeleted);
 }
 
+export function getDeletedResourceVersions(telegramId: number): ResourceVersionEntity[] {
+  return index
+    .getByType('resource_version')
+    .filter((entity): entity is ResourceVersionEntity => {
+      if (entity.type !== 'resource_version' || entity.isDeleted !== true) return false;
+      const resource = index.getResource(entity.resourceId);
+      return Boolean(resource && !resource.isDeleted && canAccessResource(telegramId, resource));
+    })
+    .sort((left, right) => (left.deletedAt ?? '').localeCompare(right.deletedAt ?? ''));
+}
+
 /**
  * Permanently delete a resource (remove from Management Channel and Storage Channel).
  */
@@ -384,20 +396,33 @@ export async function permanentDeleteResource(resourceId: string, actorId: numbe
     resource.storageMessageId,
     ...versions.map((version) => version.storageMessageId),
   ]);
-  for (const messageId of messageIds) {
-    if (await hasStoredFile(messageId)) {
-      await deleteFile(messageId);
-      logger.info({
-        resourceId: resource.id,
-        messageId,
-        msg: 'File removed from Storage Channel',
-      });
-    } else {
-      logger.warn({
-        resourceId: resource.id,
-        messageId,
-        msg: 'Storage file was already missing during permanent deletion',
-      });
+  const messageIdList = [...messageIds];
+  for (let offset = 0; offset < messageIdList.length; offset += RESOURCE_PURGE_CONCURRENCY) {
+    const batch = messageIdList.slice(offset, offset + RESOURCE_PURGE_CONCURRENCY);
+    const results = await Promise.allSettled(
+      batch.map(async (messageId) => {
+        if (await hasStoredFile(messageId)) {
+          await deleteFile(messageId);
+          logger.info({
+            resourceId: resource.id,
+            messageId,
+            msg: 'File removed from Storage Channel',
+          });
+        } else {
+          logger.warn({
+            resourceId: resource.id,
+            messageId,
+            msg: 'Storage file was already missing during permanent deletion',
+          });
+        }
+      }),
+    );
+    const failures = results.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason] : [],
+    );
+    if (failures.length) {
+      if (failures.length === 1) throw failures[0];
+      throw new AggregateError(failures, 'Failed to remove stored files during permanent deletion');
     }
   }
 
@@ -444,7 +469,9 @@ export function getResourceVersions(resourceId: string): ResourceVersionEntity[]
     throw new NotFoundError(`Resource ${resourceId} not found`);
   }
 
-  const versions = index.getResourceVersions(resourceId);
+  const versions = index
+    .getResourceVersions(resourceId)
+    .filter((version) => version.isDeleted !== true);
   if (!versions.some((version) => version.version === resource.version)) {
     const currentVersionCreatedAt =
       resource.version === 1 ? resource.createdAt : resource.updatedAt;
@@ -523,6 +550,7 @@ export async function createResourceVersion(
     await discardUncommittedVersionFile(resourceId, file.storageMessageId);
     throw new ConflictError('A new version is already being created for this resource');
   }
+
   versioningResourceIds.add(resourceId);
 
   try {
@@ -615,6 +643,133 @@ export async function createResourceVersion(
   } finally {
     versioningResourceIds.delete(resourceId);
   }
+}
+
+export async function deleteResourceVersion(
+  resourceId: string,
+  versionNumber: number,
+  actorId: number,
+): Promise<ResourceVersionEntity> {
+  return withResourceMutationLock(resourceId, async () => {
+    const resource = index.getResource(resourceId);
+    if (!resource || resource.isDeleted) {
+      throw new NotFoundError(`Active resource ${resourceId} not found`);
+    }
+    if (!canAccessResource(actorId, resource)) {
+      throw new ForbiddenError('You cannot delete a version of a file you cannot access');
+    }
+    const version = index
+      .getResourceVersions(resourceId)
+      .find((item) => item.version === versionNumber);
+    if (!version) throw new NotFoundError(`Resource version ${versionNumber} not found`);
+    if (version.version === resource.version) {
+      throw new ValidationError('The current version cannot be deleted independently');
+    }
+    if (version.isDeleted) {
+      throw new ValidationError('Resource version is already in the recycle bin');
+    }
+
+    const now = new Date().toISOString();
+    const deleted: ResourceVersionEntity = {
+      ...version,
+      isDeleted: true,
+      deletedAt: now,
+      updatedAt: now,
+    };
+    await index.updateEntity(deleted);
+    await logAudit(actorId, 'resource.version_deleted', resource.id, {
+      version: version.version,
+    });
+    logger.info({
+      resourceId,
+      version: version.version,
+      msg: 'Resource version moved to recycle bin',
+    });
+    return deleted;
+  });
+}
+
+export async function restoreResourceVersion(
+  resourceId: string,
+  versionNumber: number,
+  actorId: number,
+): Promise<ResourceVersionEntity> {
+  return withResourceMutationLock(resourceId, async () => {
+    const resource = index.getResource(resourceId);
+    if (!resource || resource.isDeleted) {
+      throw new NotFoundError(`Active resource ${resourceId} not found`);
+    }
+    if (!canAccessResource(actorId, resource)) {
+      throw new ForbiddenError('You cannot restore a version of a file you cannot access');
+    }
+    const version = index
+      .getResourceVersions(resourceId)
+      .find((item) => item.version === versionNumber);
+    if (!version) throw new NotFoundError(`Resource version ${versionNumber} not found`);
+    if (!version.isDeleted) throw new ValidationError('Resource version is not deleted');
+
+    const restored: ResourceVersionEntity = {
+      ...version,
+      isDeleted: false,
+      deletedAt: null,
+      updatedAt: new Date().toISOString(),
+    };
+    await index.updateEntity(restored);
+    await logAudit(actorId, 'resource.version_restored', resource.id, {
+      version: version.version,
+    });
+    logger.info({ resourceId, version: version.version, msg: 'Resource version restored' });
+    return restored;
+  });
+}
+
+export async function permanentlyDeleteResourceVersion(
+  resourceId: string,
+  versionNumber: number,
+  actorId: number,
+): Promise<void> {
+  await withResourceMutationLock(resourceId, async () => {
+    const resource = index.getResource(resourceId);
+    if (!resource || resource.isDeleted) {
+      throw new NotFoundError(`Active resource ${resourceId} not found`);
+    }
+    if (!canAccessResource(actorId, resource)) {
+      throw new ForbiddenError(
+        'You cannot permanently delete a version of a file you cannot access',
+      );
+    }
+    const version = index
+      .getResourceVersions(resourceId)
+      .find((item) => item.version === versionNumber);
+    if (!version) throw new NotFoundError(`Resource version ${versionNumber} not found`);
+    if (version.version === resource.version) {
+      throw new ValidationError('The current version cannot be deleted independently');
+    }
+    if (!version.isDeleted) {
+      throw new ValidationError(
+        'Resource version must be in the recycle bin before permanent deletion',
+      );
+    }
+
+    if (await hasStoredFile(version.storageMessageId)) {
+      await deleteFile(version.storageMessageId);
+    } else {
+      logger.warn({
+        resourceId,
+        version: version.version,
+        msg: 'Storage file was already missing during version deletion',
+      });
+    }
+    await index.deleteEntity(version.id);
+    await logAudit(actorId, 'resource.version_permanently_deleted', resource.id, {
+      version: version.version,
+    });
+    logger.info({
+      resourceId,
+      version: version.version,
+      msg: 'Resource version permanently deleted',
+    });
+  });
 }
 
 async function discardUncommittedVersionFile(resourceId: string, messageId: number): Promise<void> {
