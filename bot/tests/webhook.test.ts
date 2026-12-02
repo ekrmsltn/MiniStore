@@ -54,10 +54,24 @@ describe('Telegram webhook', () => {
     expect(handleUpdate).not.toHaveBeenCalled();
   });
 
-  it('parses Telegram updates and forwards authenticated requests to the existing bot handlers', async () => {
+  it('forwards authenticated callback-query updates to the existing bot handlers', async () => {
     setWebhookReady(true);
     const { app, handleUpdate } = createWebhookApp();
-    const update = { update_id: 1 };
+    const update = {
+      update_id: 1,
+      callback_query: {
+        id: 'callback-id',
+        from: { id: 12345, is_bot: false, first_name: 'Test' },
+        chat_instance: 'chat-instance',
+        data: 'lib:home',
+        message: {
+          message_id: 10,
+          date: 1,
+          chat: { id: 12345, type: 'private', first_name: 'Test' },
+          text: 'MiniStore',
+        },
+      },
+    };
     const response = await request(app)
       .post(TELEGRAM_WEBHOOK_PATH)
       .set('X-Telegram-Bot-Api-Secret-Token', secretToken)

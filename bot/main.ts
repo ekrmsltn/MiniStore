@@ -124,6 +124,7 @@ async function main() {
       await bot.api.setWebhook(webhookUrl, {
         secret_token: webhookSecret,
         drop_pending_updates: false,
+        allowed_updates: ['message', 'edited_message', 'callback_query'],
       });
       logger.info('✅ Telegram webhook registered');
       return true;
