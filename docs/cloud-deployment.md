@@ -94,6 +94,9 @@ Set `WEBHOOK_URL` to the service's stable, public HTTPS address plus
 temporary preview URL. If the public service URL changes, update
 `WEBHOOK_URL` and restart or redeploy so MiniStore registers the new address
 with Telegram. Generate a secret with `openssl rand -hex 32`; keep it private.
+For Render web services, MiniStore derives the URL from Render's
+`RENDER_EXTERNAL_URL` when `WEBHOOK_URL` is not set; the webhook secret must
+still be configured. For other providers, set `WEBHOOK_URL` explicitly.
 
 Do not set a fixed `PORT` unless your provider explicitly requires it. Web
 service platforms commonly assign `PORT` at runtime; MiniStore listens on that

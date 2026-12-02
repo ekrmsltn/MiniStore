@@ -205,6 +205,9 @@ Check the current caller's effective access before displaying, mutating, or
 returning a resource, including resources nested in a folder operation.
 Assistant resource metadata and aggregates must be built only from the
 caller's accessible catalog and revalidated before delivery.
+Changing resource visibility requires `upload_resources`; changing folder
+visibility requires `manage_folders`. In both cases, the administrator must
+currently be able to access the target.
 
 Services validate persistent data constraints, such as title lengths,
 folder depth, resource limits, duplicate file IDs, unique directory names, and

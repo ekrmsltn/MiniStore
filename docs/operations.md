@@ -25,9 +25,9 @@ Copy `.env.example` to `.env` at the repository root and set:
 Telegram updates are delivered through a webhook; long polling is not used.
 Set `WEBHOOK_URL` to the exact public HTTPS endpoint for this instance.
 Generate a private webhook secret with `openssl rand -hex 32` and store it in
-the deployment's private environment settings. When using `.env.example`, remove
-the leading `#` from both webhook entries and replace the example values. The
-webhook path is
+the deployment's private environment settings. When using `.env.example`,
+replace the webhook URL and secret placeholders with your configured endpoint
+and generated secret. The webhook path is
 `/telegram/webhook`; the server verifies Telegram's
 `X-Telegram-Bot-Api-Secret-Token` header. Keep the route reachable over HTTPS
 and preserve that header through any reverse proxy. Startup registers the
@@ -36,6 +36,10 @@ before startup is ready get a retryable `503`. The webhook remains registered
 when the process shuts down. A host that supports waking on inbound HTTP
 traffic may resume when Telegram sends an update; the host's wake-up time and
 Telegram's retry behavior mean delivery can be delayed.
+For Render web services, MiniStore can derive this URL from Render's
+`RENDER_EXTERNAL_URL` when `WEBHOOK_URL` is unset; `WEBHOOK_SECRET` is still
+required. Set `WEBHOOK_URL` explicitly when using another provider or a
+different public endpoint.
 
 For local development, a public HTTPS tunnel or reverse proxy must forward
 that webhook URL to the local `PORT`; `localhost` alone cannot receive
@@ -608,6 +612,11 @@ Unauthorized`, Telegram rejected `BOT_TOKEN`: replace it with the current
   webhook registration, or index recovery. Inspect logs for the failing layer; a malformed entity
   record in Management Channel history also prevents a successful rebuild and must be corrected
   without deleting unrelated channel history.
+- **Inline buttons keep spinning while commands work:** redeploy or restart the
+  current revision so startup registers the webhook with `callback_query` in
+  `allowed_updates`. Check that the service is receiving webhook requests
+  after a button press; do not share webhook secrets or credentials when
+  asking for help.
 - **Bot appears unresponsive:** inspect Telegram/network errors in logs, reopen the current menu, and use `/cancel` for a pending interaction.
 - **Startup fails on configuration:** confirm channel IDs use the full `-100...` format and `OWNER_ID`, `API_ID`, and `PORT` contain valid positive integers/ranges.
 - **Startup fails on webhook configuration:** set both `WEBHOOK_URL` and

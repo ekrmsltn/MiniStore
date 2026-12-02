@@ -131,11 +131,12 @@ not remove saved files or metadata.
 
 An administrator with `upload_resources` can start a version upload from a
 resource's details screen. Version uploads accept one file per action. The
-previous version remains available for download until it is moved to the
-recycle bin or permanently deleted. Administrators with `delete_resources` can
-move an individual historical version to the recycle bin from the resource
-details screen; the current version cannot be deleted independently. All
-versions use the resource's current visibility.
+previous version remains available for download unless an administrator with
+`delete_resources` moves that historical version to the recycle bin from the
+resource details screen. From the recycle bin, an administrator with
+`delete_resources` can restore it or permanently delete it. The current
+version cannot be deleted independently. All versions use the resource's
+current visibility.
 
 ### If an upload reports an error
 
@@ -196,13 +197,13 @@ on rename, move, or restore.
 The owner has all permissions. Other administrators receive permissions
 individually:
 
-| Permission         | Allows                                            |
-| ------------------ | ------------------------------------------------- |
-| `upload_resources` | Upload files and versions; edit resource metadata |
-| `delete_resources` | Delete, restore, and permanently delete resources |
-| `manage_folders`   | Create, rename, and move folders                  |
-| `manage_users`     | View users and approve or reject access requests  |
-| `view_audit_logs`  | View recent activity                              |
+| Permission         | Allows                                                       |
+| ------------------ | ------------------------------------------------------------ |
+| `upload_resources` | Upload files/versions; edit resource metadata and visibility |
+| `delete_resources` | Delete, restore, and permanently delete resources            |
+| `manage_folders`   | Create/rename/move folders; edit folder visibility           |
+| `manage_users`     | View users and approve or reject access requests             |
+| `view_audit_logs`  | View recent activity                                         |
 
 Only the owner can promote or demote administrators, change administrator
 permissions, suspend or block users, and reactivate suspended or blocked
@@ -249,16 +250,16 @@ alignment can vary. Use the provided **Menu**, **Back**, **Admin menu**, or
 
 ## Troubleshooting
 
-| Problem                                   | What to try                                                                                                           |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `/start` says access is pending           | Wait for an administrator or contact the owner.                                                                       |
-| You cannot open the store                 | Check `/status`; suspended or blocked accounts need administrator help.                                               |
-| A button does nothing or is stale         | Reopen `/store` or `/admin`, then try again.                                                                          |
-| A text prompt is stuck                    | Send `/cancel` and start the action again.                                                                            |
-| Upload is rejected                        | Check your permission, the 50 MB limit, duplicate warning, and Telegram file limits.                                  |
-| Upload says saved but confirmation failed | Check the store before trying again to avoid creating a duplicate.                                                    |
-| A resource or version will not download   | Ask an administrator to check that its Storage Channel message still exists.                                          |
-| MiniStore is temporarily unavailable      | The service may be recovering channel data. Try again later; administrators can inspect the health endpoint and logs. |
+| Problem                                   | What to try                                                                                                                                                  |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/start` says access is pending           | Wait for an administrator or contact the owner.                                                                                                              |
+| You cannot open the store                 | Check `/status`; suspended or blocked accounts need administrator help.                                                                                      |
+| A button does nothing or is stale         | Reopen `/store` or `/admin` for a stale button. If every button keeps spinning while commands work, contact the operator to check webhook callback delivery. |
+| A text prompt is stuck                    | Send `/cancel` and start the action again.                                                                                                                   |
+| Upload is rejected                        | Check your permission, the 50 MB limit, duplicate warning, and Telegram file limits.                                                                         |
+| Upload says saved but confirmation failed | Check the store before trying again to avoid creating a duplicate.                                                                                           |
+| A resource or version will not download   | Ask an administrator to check that its Storage Channel message still exists.                                                                                 |
+| MiniStore is temporarily unavailable      | The service may be recovering channel data. Try again later; administrators can inspect the health endpoint and logs.                                        |
 
 See the [operations guide](./operations.md) for channel access, startup
 recovery, and administrator troubleshooting.
