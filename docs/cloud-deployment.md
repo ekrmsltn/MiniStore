@@ -8,21 +8,35 @@ between hosting providers; use the equivalent fields on your platform.
 
 Complete the initial setup in the [operations guide](./operations.md):
 
-- Create the Telegram bot and private Management and Storage Channels. Add the
-  bot as an administrator with permission to post in both channels, or make
-  it the channel creator.
+- Create the Telegram bot and private Storage Channel. Add the bot as an
+  administrator with permission to post there, or make it the channel creator.
 - Generate and configure `TELEGRAM_USER_SESSION` for the owner MTProto
-  account. The account must be able to read both channel histories and delete
-  messages in both channels for permanent deletion; MiniStore uses it as a
-  fallback when Bot API message deletion fails.
+  account. The account must be able to read the Storage Channel and delete its
+  messages for permanent deletion; MiniStore uses it as a fallback when Bot
+  API message deletion fails.
+- Configure PostgreSQL using `DATABASE_URL` or the discrete
+  `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, and
+  `DATABASE_PASSWORD` settings. Supabase and other PostgreSQL hosts are
+  supported. Set `DATABASE_SSL=true` when the provider requires TLS.
 - Configure a working AI provider.
 - Set the environment variables listed below in the platform's protected
   environment/secrets settings. Do not commit credentials or add `.env` to the
   image.
 
-MiniStore persists records and media in Telegram, not on the service's local
-filesystem. A persistent disk is not needed for application data. The service
-does need outbound HTTPS access to Telegram and the configured AI provider.
+MiniStore persists metadata in PostgreSQL and original media in the Telegram
+Storage Channel, not on the service's local filesystem. A persistent disk is
+not needed for application data. The service does need outbound HTTPS access
+to Telegram, PostgreSQL, and the configured AI provider.
+
+## Import existing Management Channel data
+
+For an existing channel-backed MiniStore installation, stop the old bot before
+importing so the Management Channel remains unchanged during the migration.
+Configure the PostgreSQL settings and import-only `MANAGEMENT_CHANNEL_ID`, then
+follow [the one-time import procedure](./operations.md#one-time-management-channel-import)
+before starting the database-backed runtime. Confirm that the importer reports
+the expected entity counts. Do not copy the Management Channel setting into
+the running service environment.
 
 ## Choose a runtime
 
@@ -67,7 +81,10 @@ intend to replace the image's `CMD`.
 
 ## Configure environment variables
 
-Set these in the provider's runtime environment settings for either runtime:
+Set these in the provider's runtime environment settings for either runtime.
+For the one-time import, also set `MANAGEMENT_CHANNEL_ID`; the owner session
+must be able to read it. The importer is read-only and the running bot does not
+need this variable afterward.
 
 | Variable                | Required value                                    |
 | ----------------------- | ------------------------------------------------- |
@@ -76,7 +93,13 @@ Set these in the provider's runtime environment settings for either runtime:
 | `API_HASH`              | Telegram API application hash                     |
 | `TELEGRAM_USER_SESSION` | Authenticated owner MTProto session               |
 | `STORAGE_CHANNEL_ID`    | Private Storage Channel ID in `-100...` format    |
-| `MANAGEMENT_CHANNEL_ID` | Private Management Channel ID in `-100...` format |
+| `DATABASE_URL`          | PostgreSQL connection URL (alternative to discrete settings) |
+| `DATABASE_HOST`         | PostgreSQL server host (alternative to `DATABASE_URL`) |
+| `DATABASE_PORT`         | PostgreSQL port; defaults to `5432` |
+| `DATABASE_NAME`         | PostgreSQL database name |
+| `DATABASE_USER`         | PostgreSQL login user |
+| `DATABASE_PASSWORD`     | PostgreSQL login password |
+| `DATABASE_SSL`          | `true` when the database requires TLS |
 | `OWNER_ID`              | Owner's numeric Telegram ID                       |
 | `WEBHOOK_URL`           | Public HTTPS URL ending in `/telegram/webhook`    |
 | `WEBHOOK_SECRET`        | Random 32–256 character webhook secret            |
@@ -108,14 +131,15 @@ reachable over HTTPS at `WEBHOOK_URL`, and any proxy must forward
 ## Health and startup
 
 Configure the platform health check to use `GET /health`. It returns `200`
-after Telegram credentials and required channels have been checked, the
-Management Channel index has been recovered, and webhook registration
+after Telegram credentials and Storage Channel access have been checked, the
+PostgreSQL schema and index are ready, and webhook registration
 succeeds. It returns `503` while startup is still retrying dependencies; allow
 sufficient startup time in the provider's health-check settings. Check the
 service logs if it does not become healthy.
 
-After deployment, confirm that `/health` returns `200`, the logs show webhook
-registration and index recovery succeeded, and the bot responds in Telegram.
+After deployment, confirm that `/health` returns `200`, the logs show database
+initialization, webhook registration, and index recovery succeeded, and the
+bot responds in Telegram.
 The bot remains in webhook mode; do not configure a polling worker.
 
 ## Switch an existing service to Docker
@@ -138,8 +162,7 @@ When migrating a live Node/npm service:
    token. Telegram allows one webhook per bot; two services can replace each
    other's webhook and interrupt updates.
 6. Wait for healthy status, inspect startup logs, and test the bot in Telegram.
-   The index is reconstructed from the Management Channel when the new
-   container starts.
+   The index is reconstructed from PostgreSQL when the new container starts.
 
 Run exactly one instance. Multiple replicas have separate in-memory indexes
 and can conflict while processing updates or registering the webhook.

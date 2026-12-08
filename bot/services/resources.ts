@@ -377,7 +377,7 @@ export function getDeletedResourceVersions(telegramId: number): ResourceVersionE
 }
 
 /**
- * Permanently delete a resource (remove from Management Channel and Storage Channel).
+ * Permanently delete a resource from PostgreSQL and the Storage Channel.
  */
 export async function permanentDeleteResource(resourceId: string, actorId: number): Promise<void> {
   const resource = index.getResource(resourceId);
@@ -430,7 +430,7 @@ export async function permanentDeleteResource(resourceId: string, actorId: numbe
     await index.deleteEntity(version.id);
   }
 
-  // Delete the resource entity from the Management Channel
+  // Delete the resource metadata after its stored media has been removed.
   await index.deleteEntity(resourceId);
   await logAudit(actorId, 'resource.permanently_deleted', resource.id, {
     title: resource.title,

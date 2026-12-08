@@ -1,0 +1,115 @@
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMockResource, createMockUser, resetEnv, setupEnv } from './helpers';
+
+const mocks = vi.hoisted(() => ({
+  connect: vi.fn(),
+  query: vi.fn(),
+  release: vi.fn(),
+  end: vi.fn(),
+}));
+
+vi.mock('pg', () => ({
+  Pool: class {
+    connect = mocks.connect;
+    query = mocks.query;
+    end = mocks.end;
+  },
+}));
+
+describe('PostgreSQL persistence', () => {
+  beforeEach(() => {
+    setupEnv();
+    vi.resetModules();
+    vi.clearAllMocks();
+    mocks.connect.mockResolvedValue({
+      query: mocks.query,
+      release: mocks.release,
+    });
+    mocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('MAX(version)')) return { rows: [{ version: 1 }], rowCount: 1 };
+      if (sql.startsWith('INSERT INTO')) return { rows: [], rowCount: 1 };
+      if (sql.includes('SELECT payload FROM')) return { rows: [], rowCount: 0 };
+      return { rows: [], rowCount: 0 };
+    });
+  });
+
+  afterAll(() => resetEnv());
+
+  it('initializes the schema and preserves exact storage references in entity payloads', async () => {
+    const { initializeDatabase, saveEntity } = await import('../database/postgres');
+    const resource = createMockResource();
+
+    await initializeDatabase();
+    await saveEntity(resource);
+
+    expect(mocks.query).toHaveBeenCalledWith(
+      expect.stringContaining('CREATE TABLE IF NOT EXISTS ministore_resources'),
+    );
+    expect(mocks.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO ministore_resources'),
+      expect.arrayContaining([resource.id, resource.folderId, resource.storageFileId]),
+    );
+    const insertCall = mocks.query.mock.calls.find(([sql]) =>
+      String(sql).includes('INSERT INTO ministore_resources'),
+    );
+    expect(JSON.parse(String(insertCall?.[1]?.[4]))).toEqual(resource);
+    expect(resource.storageMessageId).toBe(42);
+  });
+
+  it('imports all entities in one transaction without modifying the source', async () => {
+    const user = createMockUser();
+    const resource = createMockResource();
+    const stored = [user, resource];
+    mocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('MAX(version)')) return { rows: [{ version: 1 }], rowCount: 1 };
+      if (sql.startsWith('INSERT INTO')) return { rows: [], rowCount: 1 };
+      if (sql.includes('SELECT payload FROM')) {
+        return { rows: stored.map((payload) => ({ payload })), rowCount: stored.length };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+    const { importEntities } = await import('../database/postgres');
+
+    await expect(importEntities(stored)).resolves.toEqual({ imported: 2, unchanged: 0 });
+    expect(mocks.query).toHaveBeenCalledWith('BEGIN');
+    expect(mocks.query.mock.calls.filter(([sql]) => sql === 'COMMIT')).toHaveLength(2);
+    expect(mocks.query).not.toHaveBeenCalledWith('DELETE FROM ministore_resources');
+    expect(resource.storageMessageId).toBe(42);
+  });
+
+  it('uses the latest snapshot when the source contains repeated entity IDs', async () => {
+    const older = createMockUser({ firstName: 'Earlier' });
+    const latest = { ...older, firstName: 'Latest' };
+    let imported: unknown;
+    mocks.query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('MAX(version)')) return { rows: [{ version: 1 }], rowCount: 1 };
+      if (sql.startsWith('INSERT INTO')) {
+        imported = JSON.parse(String(values?.[2]));
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes('SELECT payload FROM')) {
+        return { rows: [{ payload: latest }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+    const { importEntities } = await import('../database/postgres');
+
+    await expect(importEntities([older, latest])).resolves.toEqual({ imported: 1, unchanged: 0 });
+    expect(imported).toEqual(latest);
+  });
+
+  it('rolls back rather than overwriting pre-existing conflicting database data', async () => {
+    const user = createMockUser();
+    mocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('MAX(version)')) return { rows: [{ version: 1 }], rowCount: 1 };
+      if (sql.startsWith('INSERT INTO')) return { rows: [], rowCount: 0 };
+      if (sql.startsWith('SELECT payload =')) return { rows: [{ matches: false }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    });
+    const { importEntities } = await import('../database/postgres');
+
+    await expect(importEntities([user])).rejects.toThrow('database data was not overwritten');
+    expect(mocks.query).toHaveBeenCalledWith('ROLLBACK');
+    expect(mocks.query.mock.calls.filter(([sql]) => sql === 'COMMIT')).toHaveLength(1);
+  });
+});

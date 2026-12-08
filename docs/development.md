@@ -40,7 +40,11 @@ bot/
 │   └── uploads.ts         Upload prompts, callbacks, and media handling
 ├── telegram/
 │   ├── index.ts           In-memory entity index and consistency checks
-│   ├── management.ts      Management Channel JSON persistence
+│   ├── management.ts      Read-only Management Channel importer
+├── database/
+│   ├── postgres.ts        PostgreSQL persistence and import transaction
+│   └── schema.sql         PostgreSQL tables, constraints, and indexes
+├── import-management-channel.ts  One-time Management Channel importer
 │   ├── mtproto.ts         Authenticated history reader
 │   └── storage.ts         Media upload, download, and deletion
 ├── webhook.ts             Authenticated Telegram webhook endpoint
@@ -68,11 +72,11 @@ Telegram update
       |                    telegram/index.ts
       |                      /          \
       v                     v            v
- Bot API            management.ts    storage.ts
-                    (JSON records)    (media)
-                         ^               ^
-                         |               |
-                   MTProto reader (channel history and media lookup)
+ PostgreSQL             storage.ts    Bot API
+ (metadata)              (media)     (Telegram)
+                            ^
+                            |
+                 MTProto owner session
 ```
 
 - grammY receives Telegram updates through the authenticated webhook in
@@ -82,10 +86,11 @@ Telegram update
   services, and respond in chat.
 - Services validate inputs and business constraints before changing entities.
 - The in-memory index provides lookups and serializes changes by entity ID.
-- The Management Channel is the durable metadata store. The Storage Channel
-  holds original Telegram media.
+- PostgreSQL is the durable metadata store. The Storage Channel holds original
+  Telegram media and its message/file references remain unchanged.
 - The owner MTProto session reads channel history and media that the Bot API
-  cannot retrieve. The Bot API writes metadata and uploads/deletes messages.
+  cannot retrieve. The Management Channel is only read by the explicit
+  one-time importer; the runtime does not write to it.
 - `health.ts` serves readiness information; it is not a user-facing web API.
 
 Do not run multiple replicas. They would have separate in-memory indexes and
@@ -94,8 +99,8 @@ could conflict while processing updates or writing channel records.
 ## Startup and shutdown
 
 `main.ts` validates configuration, starts the health listener, and retries
-required startup operations: Bot API token validation, Bot API and owner-session
-channel checks, index recovery, and webhook registration. Retries use
+required startup operations: Bot API token validation, Storage Channel access,
+PostgreSQL readiness, index recovery, and webhook registration. Retries use
 exponential backoff capped at one minute. The webhook returns `503` until
 startup succeeds so Telegram can retry updates rather than processing them
 against an uninitialized index.
@@ -118,10 +123,10 @@ are logged.
 
 ## Persistence model
 
-There is no SQL database, filesystem-backed store, or external database
-service. Each persisted entity is a JSON message in the Management Channel.
-The in-memory index is reconstructed from that history at startup and can be
-rebuilt later; it is a cache, not the source of truth.
+PostgreSQL is the source of truth for persisted metadata. The in-memory index
+is reconstructed from the database at startup and can be rebuilt later; it is
+a cache, not the source of truth. The Management Channel is a read-only legacy
+import source.
 
 | Entity             | Purpose                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------ |
@@ -134,9 +139,10 @@ rebuilt later; it is a cache, not the source of truth.
 | `assistant_usage`  | Per-account request timestamps and fixed quota-window start                          |
 
 Media is stored separately as messages in the Storage Channel. A resource
-refers to a storage message ID and Telegram file ID. Do not delete or repost a
-Management Channel message casually: its Telegram message ID is used by the
-index when editing or deleting the entity.
+refers to a storage message ID and Telegram file ID. The Management Channel
+importer reads entity history oldest-to-newest and selects the latest snapshot
+for each entity ID; it never edits or deletes messages or touches the Storage
+Channel.
 
 ## Important write flows
 
@@ -146,7 +152,7 @@ index when editing or deleting the entity.
    file ID and metadata.
 2. `telegram/storage.ts` copies/uploads the media to the Storage Channel.
 3. `services/resources.ts` validates the metadata and duplicate-file rules.
-4. The index persists the resource record to the Management Channel, then
+4. The index persists the resource record to PostgreSQL, then
    updates its in-memory maps.
 5. Audit metadata is written and the handler reports the result.
 6. If the media upload succeeded but metadata persistence did not, the bot
@@ -167,10 +173,10 @@ create/update/restore operations on this shared policy.
 
 ### Updating an entity
 
-Services construct and validate the updated entity. The index edits the
-corresponding Management Channel message first and changes its in-memory copy
-only after persistence succeeds. Per-entity locks prevent conflicting
-concurrent writes from overwriting one another.
+Services construct and validate the updated entity. The index updates
+PostgreSQL first and changes its in-memory copy only after persistence
+succeeds. Per-entity locks prevent conflicting concurrent writes from
+overwriting one another.
 
 ### Deleting resources and folders
 
@@ -212,14 +218,15 @@ currently be able to access the target.
 Services validate persistent data constraints, such as title lengths,
 folder depth, resource limits, duplicate file IDs, unique directory names, and
 valid parent references. When adding an entity shape or changing stored fields, update
-`models.ts`, the Management Channel shape validation, service validation,
+`models.ts`, database constraints, service validation,
 and relevant persistence tests together.
 
 ## Errors and recovery
 
 - `AppError` and its subclasses carry HTTP-style status metadata for
   application failures. `TelegramApiError` represents Telegram I/O failures.
-- Startup retries channel checks, index recovery, and webhook registration.
+- Startup retries Telegram and PostgreSQL readiness checks, index recovery,
+  and webhook registration.
   Invalid configuration is rejected before that retry loop begins.
 - Telegram retries webhook deliveries that receive a non-success response.
   Update-processing failures go through the bot's centralized error handler,

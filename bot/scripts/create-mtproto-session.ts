@@ -81,6 +81,7 @@ async function main(): Promise<void> {
     requireTelegramUserSession: false,
     requireWebhook: false,
     requireAI: false,
+    requireDatabase: false,
   });
   const apiId = Number(config.apiId);
   if (!Number.isSafeInteger(apiId) || apiId <= 0) {

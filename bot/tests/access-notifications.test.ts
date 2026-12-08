@@ -4,8 +4,9 @@ import { createMockUser, resetEnv, setupEnv } from './helpers';
 const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   getAllUsers: vi.fn(),
-  hasPermission: vi.fn((telegramId: number, permission: string) =>
-    telegramId === 1 || (telegramId === 10 && permission === 'manage_users'),
+  hasPermission: vi.fn(
+    (telegramId: number, permission: string) =>
+      telegramId === 1 || (telegramId === 10 && permission === 'manage_users'),
   ),
 }));
 
@@ -39,7 +40,7 @@ describe('Access request notifications', () => {
     const { notifyAdminsOfAccessRequest } = await import('../services/notifications');
     const result = await notifyAdminsOfAccessRequest(createMockUser());
 
-    expect(result).toEqual({ notified: true, recipients: 2, usedChannelFallback: false });
+    expect(result).toEqual({ notified: true, recipients: 2 });
     expect(mocks.sendMessage).toHaveBeenCalledTimes(2);
     expect(mocks.sendMessage).toHaveBeenCalledWith(
       1,
@@ -58,25 +59,20 @@ describe('Access request notifications', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalledWith(11, expect.anything(), expect.anything());
   });
 
-  it('falls back to the Management Channel when direct messages cannot be delivered', async () => {
-    mocks.sendMessage.mockRejectedValueOnce(new Error('Bot blocked'))
+  it('does not write to the Management Channel when direct messages cannot be delivered', async () => {
+    mocks.sendMessage
       .mockRejectedValueOnce(new Error('Bot blocked'))
-      .mockResolvedValueOnce({});
+      .mockRejectedValueOnce(new Error('Bot blocked'));
     const { notifyAdminsOfAccessRequest } = await import('../services/notifications');
 
     await expect(notifyAdminsOfAccessRequest(createMockUser())).resolves.toEqual({
-      notified: true,
-      recipients: 1,
-      usedChannelFallback: true,
+      notified: false,
+      recipients: 0,
     });
-    expect(mocks.sendMessage).toHaveBeenLastCalledWith(
-      '-1009876543210',
-      expect.any(String),
-      expect.any(Object),
-    );
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(2);
   });
 
-  it('reports inability to notify when both direct and channel messages fail', async () => {
+  it('reports inability to notify when direct messages fail', async () => {
     mocks.sendMessage.mockRejectedValue(new Error('Telegram unavailable'));
     const { notifyAdminsOfAccessRequest } = await import('../services/notifications');
 

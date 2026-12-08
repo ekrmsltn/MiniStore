@@ -1,6 +1,6 @@
 /**
- * In-memory index for all entities stored in the Management Channel.
- * Built on startup from channel messages, serves as the primary lookup mechanism.
+ * In-memory index for all entities persisted in PostgreSQL.
+ * Built on startup from database records and used for entity lookups.
  */
 
 import {
@@ -14,12 +14,18 @@ import {
   SessionEntity,
   AssistantUsageEntity,
 } from '../models';
-import { iterateEntityRecords, sendEntity, editEntity, deleteEntity } from './management';
+import {
+  getAllEntities as getDatabaseEntities,
+  saveEntity as saveDatabaseEntity,
+  updateEntity as updateDatabaseEntity,
+  deleteEntity as deleteDatabaseEntity,
+} from '../database/postgres';
 import logger from '../logger';
 import { pauseTelegramUpdates, resumeTelegramUpdates } from '../webhook';
 
 /**
- * Index maps entity IDs to their data and message IDs.
+ * Index maps stable entity IDs to their data. Telegram message IDs are no
+ * longer used as persistence keys.
  */
 interface IndexedEntity {
   entity: Entity;
@@ -33,15 +39,15 @@ class EntityIndex {
   private initialized = false;
 
   /**
-   * Build the index from all entities in the Management Channel.
+   * Build the index from all entities in PostgreSQL.
    */
   async build(): Promise<void> {
-    logger.info('Building entity index from Management Channel...');
+    logger.info('Building entity index from PostgreSQL...');
     this.clear();
 
     try {
-      for await (const { entity, messageId } of iterateEntityRecords()) {
-        this.index.set(entity.id, { entity, messageId });
+      for (const entity of await getDatabaseEntities()) {
+        this.index.set(entity.id, { entity, messageId: null });
         const typeSet = this.typeIndex.get(entity.type);
         if (typeSet) {
           typeSet.add(entity.id);
@@ -92,7 +98,7 @@ class EntityIndex {
   /**
    * Set or update an entity in the index.
    */
-  set(entity: Entity, messageId: number | null): void {
+  set(entity: Entity, messageId: number | null = null): void {
     this.index.set(entity.id, { entity, messageId });
 
     // Update type index
@@ -257,52 +263,37 @@ class EntityIndex {
   }
 
   /**
-   * Persist an entity to the Management Channel and update the index.
+   * Persist an entity to PostgreSQL and update the in-memory index.
    */
-  async saveEntity(entity: Entity): Promise<number> {
+  async saveEntity(entity: Entity): Promise<void> {
     return this.withEntityLock(entity.id, async () => {
       const existing = this.getWithMessageId(entity.id);
-      if (existing) {
-        if (existing.messageId === null) {
-          throw new Error(
-            `Cannot save entity ${entity.id}: its Telegram message ID is unavailable`,
-          );
-        }
-        return existing.messageId;
-      }
-
-      const messageId = await sendEntity(entity);
-      this.set(entity, messageId);
-      return messageId;
+      if (existing) return;
+      await saveDatabaseEntity(entity);
+      this.set(entity);
     });
   }
 
   /**
-   * Update an entity in both the index and the Management Channel.
+   * Update an entity in PostgreSQL and the in-memory index.
    */
   async updateEntity(entity: Entity): Promise<void> {
     await this.withEntityLock(entity.id, async () => {
       const existing = this.getWithMessageId(entity.id);
-      if (!existing || existing.messageId === null) {
-        throw new Error(
-          `Cannot update entity ${entity.id}: its Telegram message ID is unavailable`,
-        );
-      }
-      await editEntity(existing.messageId, entity);
-      this.set(entity, existing.messageId);
+      if (!existing) throw new Error(`Cannot update entity ${entity.id}: it does not exist`);
+      await updateDatabaseEntity(entity);
+      this.set(entity);
     });
   }
 
   /**
-   * Delete an entity from both the index and the Management Channel.
+   * Delete an entity from PostgreSQL and the in-memory index.
    */
   async deleteEntity(id: string): Promise<void> {
     await this.withEntityLock(id, async () => {
       const existing = this.getWithMessageId(id);
-      if (!existing || existing.messageId === null) {
-        throw new Error(`Cannot delete entity ${id}: its Telegram message ID is unavailable`);
-      }
-      await deleteEntity(existing.messageId);
+      if (!existing) throw new Error(`Cannot delete entity ${id}: it does not exist`);
+      await deleteDatabaseEntity(existing.entity);
       this.delete(id);
     });
   }
@@ -327,13 +318,13 @@ class EntityIndex {
   }
 
   /**
-   * Consistency check: compare index against the Management Channel.
+   * Consistency check: compare the in-memory index against PostgreSQL.
    */
   async consistencyCheck(): Promise<{ missing: string[]; extra: string[] }> {
-    const channelIds = new Set<string>();
+    const persistedIds = new Set<string>();
     const missing: string[] = [];
-    for await (const { entity } of iterateEntityRecords()) {
-      channelIds.add(entity.id);
+    for (const entity of await getDatabaseEntities()) {
+      persistedIds.add(entity.id);
       if (!this.index.has(entity.id)) {
         missing.push(entity.id);
       }
@@ -341,7 +332,7 @@ class EntityIndex {
 
     const extra: string[] = [];
     for (const id of this.index.keys()) {
-      if (!channelIds.has(id)) {
+      if (!persistedIds.has(id)) {
         extra.push(id);
       }
     }
@@ -350,7 +341,7 @@ class EntityIndex {
       logger.warn({
         missing: missing.length,
         extra: extra.length,
-        msg: 'Index consistency check found discrepancies',
+        msg: 'Database/index consistency check found discrepancies',
       });
     }
 
@@ -358,7 +349,7 @@ class EntityIndex {
   }
 
   /**
-   * Rebuild the index from the Management Channel.
+   * Rebuild the index from PostgreSQL.
    */
   async rebuild(): Promise<void> {
     this.clear();

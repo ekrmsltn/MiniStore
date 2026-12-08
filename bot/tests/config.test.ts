@@ -25,6 +25,59 @@ describe('Configuration', () => {
       expect(config.port).toBe(3000);
       expect(config.nodeEnv).toBe('test');
       expect(config.telegramUserSession).toBe('test-telegram-user-session');
+      expect(config.databasePort).toBe(5432);
+      expect(config.databaseUrl).toBe('postgresql://ministore:test-password@localhost:5432/ministore_test');
+    });
+
+    it('accepts discrete PostgreSQL settings instead of a connection URL', async () => {
+      delete process.env.DATABASE_URL;
+      process.env.DATABASE_HOST = 'db.example.test';
+      process.env.DATABASE_PORT = '6543';
+      process.env.DATABASE_NAME = 'mini_store';
+      process.env.DATABASE_USER = 'ministore';
+      process.env.DATABASE_PASSWORD = 'a-test-password';
+      process.env.DATABASE_SSL = 'true';
+      vi.resetModules();
+      const { loadConfig } = await import('../config');
+
+      expect(loadConfig()).toMatchObject({
+        databaseUrl: null,
+        databaseHost: 'db.example.test',
+        databasePort: 6543,
+        databaseName: 'mini_store',
+        databaseUser: 'ministore',
+        databasePassword: 'a-test-password',
+        databaseSsl: true,
+      });
+    });
+
+    it('rejects configuring both PostgreSQL URL and discrete connection settings', async () => {
+      process.env.DATABASE_HOST = 'db.example.test';
+      vi.resetModules();
+      const { loadConfig } = await import('../config');
+
+      expect(() => loadConfig()).toThrow(
+        'Set DATABASE_URL or the discrete DATABASE_* settings, not both',
+      );
+    });
+
+    it('allows the session generator to run before database configuration exists', async () => {
+      delete process.env.DATABASE_URL;
+      delete process.env.DATABASE_HOST;
+      delete process.env.DATABASE_NAME;
+      delete process.env.DATABASE_USER;
+      delete process.env.DATABASE_PASSWORD;
+      vi.resetModules();
+      const { loadConfig } = await import('../config');
+
+      expect(
+        loadConfig({
+          requireTelegramUserSession: false,
+          requireWebhook: false,
+          requireAI: false,
+          requireDatabase: false,
+        }).databaseUrl,
+      ).toBeNull();
     });
 
     it('should use default port', async () => {

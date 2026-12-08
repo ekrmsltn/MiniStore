@@ -22,6 +22,7 @@ export function setupEnv(overrides: Record<string, string> = {}) {
     AI_MODEL: 'test-model',
     STORAGE_CHANNEL_ID: '-1001234567890',
     MANAGEMENT_CHANNEL_ID: '-1009876543210',
+    DATABASE_URL: 'postgresql://ministore:test-password@localhost:5432/ministore_test',
     OWNER_ID: '1',
     NODE_ENV: 'test',
     ...overrides,

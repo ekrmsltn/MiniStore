@@ -18,24 +18,23 @@ const pauseTelegramUpdates = vi.fn().mockResolvedValue(undefined);
 const resumeTelegramUpdates = vi.fn();
 
 describe('Entity Index', () => {
+  let database: {
+    getAllEntities: ReturnType<typeof vi.fn>;
+    saveEntity: ReturnType<typeof vi.fn>;
+    updateEntity: ReturnType<typeof vi.fn>;
+    deleteEntity: ReturnType<typeof vi.fn>;
+  };
+
   beforeEach(() => {
     setupEnv();
     vi.resetModules();
-    // Mock the management channel to return empty entities
-    const getAllEntityRecords = vi.fn().mockResolvedValue([]);
-    vi.doMock('../telegram/management', () => ({
-      getAllEntityRecords,
-      iterateEntityRecords: async function* () {
-        for (const record of await getAllEntityRecords()) {
-          yield record;
-        }
-      },
+    database = {
       getAllEntities: vi.fn().mockResolvedValue([]),
-      sendEntity: vi.fn().mockResolvedValue(1),
-      editEntity: vi.fn().mockResolvedValue(true),
-      deleteEntity: vi.fn().mockResolvedValue(true),
-      getEntity: vi.fn().mockResolvedValue(null),
-    }));
+      saveEntity: vi.fn().mockResolvedValue(undefined),
+      updateEntity: vi.fn().mockResolvedValue(undefined),
+      deleteEntity: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.doMock('../database/postgres', () => database);
     pauseTelegramUpdates.mockClear();
     resumeTelegramUpdates.mockClear();
     vi.doMock('../webhook', () => ({
@@ -409,25 +408,21 @@ describe('Entity Index', () => {
   });
 
   describe('Index management', () => {
-    it('rebuilds indexed entities with their Telegram message IDs', async () => {
+    it('rebuilds indexed entities without Telegram persistence message IDs', async () => {
       const idx = await getIndex();
       const user = createMockUser();
-      const management = await import('../telegram/management');
-      vi.mocked(management.getAllEntityRecords).mockResolvedValue([
-        { entity: user, messageId: 44 },
-      ]);
+      database.getAllEntities.mockResolvedValue([user]);
 
       await idx.build();
 
-      expect(idx.getWithMessageId(user.id)?.messageId).toBe(44);
+      expect(idx.getWithMessageId(user.id)?.messageId).toBeNull();
     });
 
-    it('removes stale in-memory entities when rebuilding from channel history', async () => {
+    it('removes stale in-memory entities when rebuilding from the database', async () => {
       const idx = await getIndex();
       const staleUser = createMockUser({ telegramId: 99, id: 'user:99' as `user:${number}` });
       idx.set(staleUser, 12);
-      const management = await import('../telegram/management');
-      vi.mocked(management.getAllEntityRecords).mockResolvedValue([]);
+      database.getAllEntities.mockResolvedValue([]);
 
       await idx.build();
 
@@ -436,25 +431,22 @@ describe('Entity Index', () => {
       expect(idx.isInitialized()).toBe(true);
     });
 
-    it('does not silently update an entity that has no Telegram message ID', async () => {
+    it('updates persisted entities without requiring a Telegram message ID', async () => {
       const idx = await getIndex();
       const user = createMockUser();
       idx.set(user, null);
 
-      await expect(idx.updateEntity({ ...user, firstName: 'Updated' })).rejects.toThrow(
-        'Telegram message ID is unavailable',
-      );
+      await expect(idx.updateEntity({ ...user, firstName: 'Updated' })).resolves.toBeUndefined();
+      expect(database.updateEntity).toHaveBeenCalledWith({ ...user, firstName: 'Updated' });
     });
 
-    it('prevents concurrent saves from creating duplicate channel records', async () => {
+    it('prevents concurrent saves from creating duplicate database records', async () => {
       const idx = await getIndex();
       const user = createMockUser();
-      const management = await import('../telegram/management');
 
-      const messageIds = await Promise.all([idx.saveEntity(user), idx.saveEntity(user)]);
+      await Promise.all([idx.saveEntity(user), idx.saveEntity(user)]);
 
-      expect(messageIds).toEqual([1, 1]);
-      expect(management.sendEntity).toHaveBeenCalledOnce();
+      expect(database.saveEntity).toHaveBeenCalledOnce();
     });
 
     it('should report correct size', async () => {
@@ -498,8 +490,7 @@ describe('Entity Index', () => {
       const idx = await getIndex();
       const user = createMockUser();
       idx.set(user, 1);
-      const management = await import('../telegram/management');
-      vi.mocked(management.getAllEntityRecords).mockResolvedValue([]);
+      database.getAllEntities.mockResolvedValue([]);
       const { startConsistencyChecks } = await import('../telegram/index');
       const stopChecks = startConsistencyChecks(1_000);
 
@@ -516,9 +507,8 @@ describe('Entity Index', () => {
     it('keeps updates paused after a failed rebuild and resumes after recovery', async () => {
       vi.useFakeTimers();
       const idx = await getIndex();
-      const management = await import('../telegram/management');
-      vi.mocked(management.getAllEntityRecords)
-        .mockRejectedValueOnce(new Error('temporary channel history failure'))
+      database.getAllEntities
+        .mockRejectedValueOnce(new Error('temporary database failure'))
         .mockResolvedValueOnce([]);
       const { startConsistencyChecks } = await import('../telegram/index');
       const stopChecks = startConsistencyChecks(1_000);
@@ -539,7 +529,7 @@ describe('Entity Index', () => {
     it('should detect missing entities', async () => {
       const idx = await getIndex();
       idx.set(createMockUser(), 1);
-      // getAllEntities returns empty (mocked), so the user is "extra" in index
+      // The database returns no entities, so the user is "extra" in index.
       const result = await idx.consistencyCheck();
       expect(result.extra).toContain('user:12345');
     });

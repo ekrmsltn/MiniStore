@@ -35,6 +35,8 @@ describe('error logging', () => {
     process.env.API_HASH = 'private-api-hash-value';
     process.env.TELEGRAM_USER_SESSION = 'private-owner-session-value';
     process.env.API_KEY = 'private-ai-api-key-value';
+    process.env.DATABASE_URL =
+      'postgresql://ministore:private-database-password@db.example/ministore';
     process.env.OWNER_ID = '123456789';
 
     const line = JSON.stringify({
@@ -42,6 +44,8 @@ describe('error logging', () => {
       err: { message: 'Session private-owner-session-value failed' },
       requestHeaders: { authorization: 'Bearer private-ai-api-key-value' },
       botToken: 'top-secret-token',
+      databaseUrl: process.env.DATABASE_URL,
+      databaseError: `Connection failed: ${process.env.DATABASE_URL}`,
       userId: 123456789,
       channel_id: '-1001234567890',
       updateType: 'message',
@@ -53,6 +57,8 @@ describe('error logging', () => {
     expect(redacted).not.toContain('private-owner-session-value');
     expect(redacted).not.toContain('private-ai-api-key-value');
     expect(redacted).not.toContain('top-secret-token');
+    expect(redacted).not.toContain('private-database-password');
+    expect(redacted).not.toContain('db.example');
     expect(redacted).not.toContain('123456789');
     expect(redacted).not.toContain('-1001234567890');
     expect(redacted).toContain('"userId":"[ID]"');

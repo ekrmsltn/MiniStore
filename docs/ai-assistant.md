@@ -173,10 +173,9 @@ conversation. Send `/cancel` to clear it immediately.
 
 Assistant usage is tracked separately from conversation content. Accepted
 request attempts count toward the quota even if the provider later fails.
-Usage timestamps are persisted as `assistant_usage` records in the private
-Management Channel so limits survive restarts; prompts and answers are not
-stored in those records. Keep Management Channel access restricted. Only the
-configured owner can view the all-account AI usage overview.
+Usage timestamps are persisted as `assistant_usage` records in PostgreSQL so
+limits survive restarts; prompts and answers are not stored in those records.
+Only the configured owner can view the all-account AI usage overview.
 
 ## Request limits and reliability
 

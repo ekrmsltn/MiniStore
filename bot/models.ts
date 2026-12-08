@@ -1,6 +1,5 @@
 /**
- * Entity type definitions for the Management Channel.
- * Each entity is stored as a JSON message in Telegram.
+ * Entity type definitions for persisted MiniStore metadata.
  */
 
 export type EntityType =

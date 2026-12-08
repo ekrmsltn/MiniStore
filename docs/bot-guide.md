@@ -233,7 +233,7 @@ permanently deleting it.
 
 Users with `view_audit_logs` can view recent activity recorded by MiniStore.
 Resource and folder operations, along with selected user-management
-operations, are recorded in the Management Channel. Notification delivery
+operations, are recorded in PostgreSQL. Notification delivery
 failures do not necessarily mean the underlying access decision was not saved;
 check the request list or user record.
 

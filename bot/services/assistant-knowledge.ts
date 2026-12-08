@@ -54,8 +54,8 @@ const permissionKnowledge: Record<AdminPermission, string[]> = {
 export const ownerAssistantKnowledge = [
   'Only the configured owner can promote or demote administrators, change admin permissions, suspend or block users, and reactivate suspended or blocked accounts. The owner has all admin permissions.',
   'The configured owner has no daily assistant request limit.',
-  'MiniStore stores metadata and audit records in the Management Channel and media messages in the Storage Channel. Startup checks Telegram access and rebuilds the in-memory index from channel history.',
-  'A temporary health response of HTTP 503 can occur while startup recovery is running. Check service logs and allow the configured retry process to continue. Telegram channel access failures can prevent normal operations.',
+  'MiniStore stores metadata and audit records in PostgreSQL and media messages in the Storage Channel. Startup checks Storage Channel and PostgreSQL access and rebuilds the in-memory index from the database.',
+  'A temporary health response of HTTP 503 can occur while startup recovery is running. Check service logs and allow the configured retry process to continue. Database or Storage Channel access failures can prevent normal operations.',
   'For Docker operations, use the Compose command documented for the deployment. Rebuild and recreate the container after application-code or dependency changes; changing only .env values requires recreating the container, not rebuilding the image.',
   'The AI assistant provider URL, API key, model, and API format are configured in the environment. The URL, key, and model are required for MiniStore to start. The API key is used only as an HTTP authentication header and is not included in the assistant prompt. Never request, print, or share secret values.',
   'The assistant does not receive live runtime status, logs, channel permissions, environment values, source files, or deployment credentials. It can provide documented troubleshooting steps but cannot diagnose the current machine state.',

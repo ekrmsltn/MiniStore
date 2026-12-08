@@ -18,6 +18,7 @@ COPY bot/package.json bot/package-lock.json ./bot/
 RUN cd bot && npm ci --omit=dev
 
 COPY --from=builder /app/bot/dist ./bot/dist
+COPY bot/database ./bot/database
 
 # Create non-root user
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup

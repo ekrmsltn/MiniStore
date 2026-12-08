@@ -120,21 +120,19 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
             : 'Your access request was saved, but we could not notify an administrator. Please contact an administrator directly.'),
       );
     } catch (err) {
-      // If we can't save to the Management Channel, still respond to the user
       logger.error({ err, userId: telegramId, msg: 'Error in /start handler' });
 
-      // For the owner, allow access even if the Management Channel is down
+      // Keep the owner informed if the metadata database is unavailable.
       if (telegramId === config.ownerId) {
         return ctx.reply(
-          '⚠️ Warning: Management Channel is temporarily unavailable. Changes may not persist on restart.',
+          '⚠️ Warning: The database is temporarily unavailable. Changes may not be saved.',
           { reply_markup: getHomeKeyboard(telegramId) },
         );
       }
 
-      // For other users, try to show a helpful message
       return ctx.reply(
         '⚠️ Something went wrong processing your request.\n\n' +
-          'The Management Channel may be unavailable. Please try again later or contact the administrator.',
+          'The database may be unavailable. Please try again later or contact the administrator.',
       );
     }
   });

@@ -10,7 +10,14 @@ Copy `.env.example` to `.env` at the repository root and set:
 | `API_ID`, `API_HASH`    | Telegram MTProto application credentials                        |
 | `TELEGRAM_USER_SESSION` | Authenticated owner session for reading private channel history |
 | `STORAGE_CHANNEL_ID`    | Private channel holding original media messages                 |
-| `MANAGEMENT_CHANNEL_ID` | Private channel holding entity and audit messages               |
+| `DATABASE_URL`          | PostgreSQL URL; alternative to the discrete connection settings  |
+| `DATABASE_HOST`         | PostgreSQL server host                                           |
+| `DATABASE_PORT`         | PostgreSQL port; defaults to `5432`                              |
+| `DATABASE_NAME`         | PostgreSQL database name                                         |
+| `DATABASE_USER`         | PostgreSQL login user                                            |
+| `DATABASE_PASSWORD`     | PostgreSQL password                                              |
+| `DATABASE_SSL`          | Whether to use TLS; defaults on in production                   |
+| `MANAGEMENT_CHANNEL_ID` | Required only for the one-time read-only import                  |
 | `OWNER_ID`              | Numeric Telegram ID of the owner                                |
 | `WEBHOOK_URL`           | Public HTTPS webhook URL ending in `/telegram/webhook`          |
 | `WEBHOOK_SECRET`        | Random secret used to authenticate Telegram webhook requests    |
@@ -31,7 +38,7 @@ and generated secret. The webhook path is
 `/telegram/webhook`; the server verifies Telegram's
 `X-Telegram-Bot-Api-Secret-Token` header. Keep the route reachable over HTTPS
 and preserve that header through any reverse proxy. Startup registers the
-webhook only after channel access and index recovery succeed; requests received
+webhook only after Telegram and database checks and index recovery succeed; requests received
 before startup is ready get a retryable `503`. The webhook remains registered
 when the process shuts down. A host that supports waking on inbound HTTP
 traffic may resume when Telegram sends an update; the host's wake-up time and
@@ -44,8 +51,8 @@ different public endpoint.
 For local development, a public HTTPS tunnel or reverse proxy must forward
 that webhook URL to the local `PORT`; `localhost` alone cannot receive
 Telegram's requests. A sleeping host may delay processing until it wakes.
-Each process restart rebuilds the channel-backed index and clears temporary
-in-memory interactions, just as any other restart does.
+Each process restart rebuilds the in-memory index from PostgreSQL and clears
+temporary interactions, just as any other restart does.
 
 ## Cloud deployment
 
@@ -202,7 +209,7 @@ Assistant request limits are 50 per active user and 100 per admin in a fixed
 resets when that window ends. The configured owner has no daily cap. Accepted
 request attempts count even if the provider later returns an error. Per-user
 usage timestamps and the window start (without prompts or answers) are
-persisted as `assistant_usage` records in the private Management Channel, so
+persisted as `assistant_usage` records in PostgreSQL, so
 usage limits survive restarts.
 These records contain Telegram account IDs and request times; keep Management
 Channel access restricted. Current usage counts are not included in assistant
@@ -218,25 +225,29 @@ see the [AI assistant guide](./ai-assistant.md). Review the provider's data
 handling policy before deployment and tell users that assistant questions and
 permitted context are sent to that provider.
 
-The bot must be a channel administrator with permission to post in both
-channels, or be the channel creator. Startup verifies the bot's member status
-and posting permission before marking channel access ready.
+The bot must be a channel administrator with permission to post in the Storage
+Channel, or be the channel creator. Startup verifies its member status and
+posting permission before marking channel access ready.
 `TELEGRAM_USER_SESSION` is required to run the bot; it can remain blank only
 while generating the initial session.
-The Telegram account in that session must match `OWNER_ID`, belong to both
-channels, and be able to read their history. For permanent deletion, that
-account also needs channel permissions to delete messages in both channels;
-MiniStore falls back to this account when Bot API message deletion fails.
+The Telegram account in that session must match `OWNER_ID` and be a member of
+the Storage Channel with permission to read its history. For permanent
+deletion, that account also needs permission to delete Storage Channel
+messages; MiniStore falls back to this account when Bot API deletion fails.
+During the one-time import, the same account must also be able to read the
+Management Channel.
 Archiving a channel only changes its folder in the owner's Telegram account;
 it does not prevent access. The
 owner session checks archived and active dialogs, then its cached channel
-entities. Startup validates required credentials, webhook URL and secret,
-channel IDs, owner ID, API ID, and port format before contacting Telegram.
+entities. Startup validates required credentials, database settings, webhook URL and
+secret, Storage Channel ID, owner ID, API ID, and port format before contacting
+Telegram. The Management Channel ID is validated only by the importer.
 
 ### One-time initial setup
 
 From the repository root, copy `.env.example` to `.env` and set the Telegram
-credentials, channel IDs, owner ID, public webhook URL, and webhook secret.
+credentials, Storage Channel ID, PostgreSQL connection settings, owner ID,
+public webhook URL, and webhook secret.
 The webhook URL must be available from your hosting provider; for local
 testing, follow [Test a local webhook with ngrok](#test-a-local-webhook-with-ngrok)
 to obtain a temporary URL. Then install dependencies and generate the initial
@@ -474,8 +485,8 @@ have not changed. Use `up -d --build` after code, dependency, Dockerfile, or
 Compose changes so the updated image/configuration is applied.
 
 The container runs as a non-root user and drops Linux capabilities. It starts
-the bot webhook and health/status listener together. Startup retries channel
-checks, index recovery, and webhook registration while health remains unready.
+the bot webhook and health/status listener together. Startup retries Telegram
+and database checks, index recovery, and webhook registration while health remains unready.
 The webhook is not removed on shutdown, allowing Telegram to deliver pending
 updates when the service starts again. Shutdown stops webhook processing,
 the consistency timer, HTTP server, and owner MTProto connection.
@@ -508,15 +519,20 @@ session from the configured environment.
 
 ## Persistence and recovery
 
-- The Management Channel is authoritative for user, folder, resource, version, and audit records. Each record is a JSON message. Folder and resource records may include a `deletionBatchId` while they are in the recycle bin; this links the active items moved together by one folder deletion and is cleared when restored. The field is optional so records written by older versions remain readable.
-- The Storage Channel is authoritative for original media messages.
-- The process-local in-memory index is rebuilt from Management Channel history at startup; it is not a backup.
-- MTProto reads channel history; the Bot API writes and edits messages. If the initial Bot API
-  validation, required channel access, or index recovery fails, the health listener stays available
+- PostgreSQL is authoritative for users, folders, resources, versions, audits,
+  assistant usage, and legacy sessions. It stores the existing metadata shape
+  and preserves Telegram Storage Channel message/file IDs.
+- The Storage Channel remains authoritative for original media messages. The
+  runtime does not write to or delete from the Management Channel.
+- The process-local in-memory index is rebuilt from PostgreSQL at startup; it
+  is a cache, not a backup.
+- MTProto reads Storage Channel history and media; the Bot API uploads and
+  deletes Storage Channel messages. If the initial Bot API
+  validation, Storage Channel access, PostgreSQL connection, or index recovery fails, the health listener stays available
   but unready while startup retries with an exponentially increasing delay capped at one minute.
-  Channel access, index recovery, and webhook registration must all succeed before Telegram
+  Telegram and database checks, index recovery, and webhook registration must all succeed before Telegram
   updates are processed.
-- Periodic consistency checks compare the index with channel data once per hour. A transient
+- Periodic consistency checks compare the index with PostgreSQL once per hour. A transient
   check failure is logged without discarding an otherwise usable in-memory index. Before rebuilding,
   MiniStore returns retryable `503` responses to new webhook requests and waits for active updates
   to finish. A failed rebuild keeps updates paused and health unready; a later consistency check
@@ -531,11 +547,47 @@ session from the configured environment.
   write, so confirm the current channel/store state before manually repeating
   an operation.
 
-There is no automated, application-aware backup/restore command. Export both channels independently with Telegram Desktop for archival, encrypt the exports, store them off-host, and back up `.env` separately using protected secret storage. These exports are not a complete direct restore: reposted Management Channel records receive new Telegram message IDs, while resource and version records refer to Storage Channel message IDs. Reposting records without remapping those references can leave resources or media unusable.
+Back up PostgreSQL using the database provider's supported backup tooling and
+test restores on an isolated database. Back up the Storage Channel separately
+if media recovery is required; Telegram message references in PostgreSQL point
+to its existing messages. Protect database credentials and `.env` using a
+secret manager. The Management Channel may be retained as an archival import
+source, but it is not a runtime dependency or a substitute for database/media
+backups.
 
-For an operational outage, keep the bot stopped while diagnosing the issue; do not delete or recreate either production channel as a troubleshooting step. If the original channels remain available, restore the bot and owner account's membership/permissions, correct the configuration, and start MiniStore so it can recover the index from the original history. If channel content was lost, preserve the exports and contact the project maintainer before reposting records or media; a complete recovery requires remapping Telegram message references, which MiniStore does not currently automate. Treat restore testing in isolated channels, with a migration/remapping procedure, as a prerequisite before relying on exports for disaster recovery.
+For an operational outage, keep the bot stopped while diagnosing the issue;
+do not delete or recreate production channels as a troubleshooting step.
+Restore PostgreSQL and Storage Channel media from their respective backups and
+verify that original Telegram message references remain valid before resuming.
 
-Old session records may remain in channel history for backward compatibility; the bot no longer creates or uses application sessions.
+The schema retains legacy session records for compatibility; the bot no longer
+creates or uses application sessions.
+
+### One-time Management Channel import
+
+The importer reads the legacy Management Channel through the owner MTProto
+session and writes metadata to PostgreSQL in one transaction. It selects the
+latest snapshot for each entity ID (history is read oldest to newest), rejects
+conflicting pre-existing database content, and verifies that the final
+database contents exactly match the imported source. It never writes to the
+Management Channel or touches Storage Channel messages.
+
+1. Stop the old MiniStore process so it cannot change the source while it is
+   being read. Keep the Storage Channel and Management Channel intact.
+2. Configure PostgreSQL and the import-only `MANAGEMENT_CHANNEL_ID` in the
+   protected environment. The owner session must still be able to read the
+   Management Channel.
+3. From `bot/`, run `npm ci` if dependencies are not installed, then run
+   `npm run db:import-management`. Review the completion summary and confirm
+   counts by entity type.
+4. Start the new database-backed branch only after the importer completes.
+   Remove `MANAGEMENT_CHANNEL_ID` from the runtime environment; no running bot
+   requires access to the Management Channel.
+
+The import is atomic and safe to rerun only when the database already contains
+the exact same records. If it reports a conflict or an unexpected record
+count, stop and investigate; do not empty or overwrite a database containing
+valuable data.
 
 ## Health and logs
 
@@ -580,9 +632,9 @@ docker stats ministore
   distribution rather than running an arbitrary install script. This is a
   Docker setup issue and does not require changing MiniStore files.
 
-- **`Required Telegram access or index recovery is unavailable`:** this is a
+- **Telegram or database readiness is unavailable:** this is a
   retry warning, not the underlying error. If the accompanying
-  `Telegram channel access checks failed` log shows a channel as not ready,
+  Storage Channel access checks show a channel as not ready,
   inspect the preceding `Bot API cannot post...` or
   `Owner session cannot read...` warning. If the Bot API error is `401
 Unauthorized`, Telegram rejected `BOT_TOKEN`: replace it with the current
@@ -593,25 +645,25 @@ Unauthorized`, Telegram rejected `BOT_TOKEN`: replace it with the current
   make it the channel creator. The owner session warning means check the full
   channel ID and confirm the account in `TELEGRAM_USER_SESSION` matches
   `OWNER_ID`, is still a member, and can read history. If instead logs say
-  index recovery failed, inspect that error for
-  malformed or inaccessible Management Channel history. Startup retries
+  PostgreSQL connection/schema or index recovery failed, inspect that error
+  and database availability. Startup retries
   automatically after temporary access or network failures are restored.
   Invalid/revoked credentials or an incorrect channel ID require configuration
   or account changes. Verify all required values in `.env`, especially that
   the owner ID/session match and both the bot and owner account have the
-  required channel membership and permissions.
+  required Storage Channel membership and permissions. The Management Channel
+  is only needed for a manual one-time import.
 - **Channel not found:** check the full `-100...` channel ID and confirm the owner session still belongs to the channel. The owner session checks archived and active dialogs, then cached entities; inspect logs for whether Bot API access or owner-session MTProto access failed.
 - **Webhook registration or Telegram API errors:** check outbound network
   access, bot token validity, the exact `WEBHOOK_URL`, and whether another
   service is changing the bot's webhook configuration. Startup does not accept
   updates until webhook registration succeeds.
-- **Uploads fail:** verify the bot can post to both channels; each file must be at most 50 MB and comply with Telegram limits.
+- **Uploads fail:** verify the bot can post to the Storage Channel; each file must be at most 50 MB and comply with Telegram limits.
 - **Permanent deletion fails:** confirm the owner account in `TELEGRAM_USER_SESSION` is still an administrator with permission to delete messages in the relevant channel. The bot tries its Bot API first and falls back to the owner account's MTProto session.
 - **Downloads fail:** check that the referenced Storage Channel message still exists and that the owner session can read it.
-- **Health returns 503:** check whether startup is still retrying Management/Storage Channel access,
-  webhook registration, or index recovery. Inspect logs for the failing layer; a malformed entity
-  record in Management Channel history also prevents a successful rebuild and must be corrected
-  without deleting unrelated channel history.
+- **Health returns 503:** check whether startup is retrying Storage Channel
+  access, PostgreSQL readiness, webhook registration, or index recovery.
+  Management Channel history errors apply only to the one-time importer.
 - **Inline buttons keep spinning while commands work:** redeploy or restart the
   current revision so startup registers the webhook with `callback_query` in
   `allowed_updates`. Check that the service is receiving webhook requests

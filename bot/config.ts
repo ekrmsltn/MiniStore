@@ -34,7 +34,14 @@ export interface AppConfig {
   webhookUrl: string | null;
   webhookSecret: string | null;
   storageChannelId: string;
-  managementChannelId: string;
+  managementChannelId: string | null;
+  databaseUrl: string | null;
+  databaseHost: string | null;
+  databasePort: number;
+  databaseName: string | null;
+  databaseUser: string | null;
+  databasePassword: string | null;
+  databaseSsl: boolean;
   ownerId: number;
   port: number;
   nodeEnv: string;
@@ -70,6 +77,14 @@ function optionalNumberEnv(key: string, fallback: number): number {
   return parsed;
 }
 
+function optionalBooleanEnv(key: string, fallback: boolean): boolean {
+  const value = process.env[key]?.trim().toLowerCase();
+  if (value === undefined || value === '') return fallback;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new Error(`Environment variable ${key} must be "true" or "false"`);
+}
+
 function positiveIntegerEnv(key: string): number {
   const value = Number(requiredEnv(key));
   if (!Number.isSafeInteger(value) || value <= 0) {
@@ -92,6 +107,8 @@ export function loadConfig(
     requireTelegramUserSession?: boolean;
     requireWebhook?: boolean;
     requireAI?: boolean;
+    requireDatabase?: boolean;
+    requireManagementChannel?: boolean;
   } = {},
 ): AppConfig {
   const telegramUserSession = process.env.TELEGRAM_USER_SESSION?.trim() || null;
@@ -104,6 +121,20 @@ export function loadConfig(
   const apiKey = process.env.API_KEY?.trim() || null;
   const aiModel = process.env.AI_MODEL?.trim() || null;
   const rawAiApiFormat = process.env.AI_API_FORMAT?.trim() || 'openai-compatible';
+  const databaseUrl = process.env.DATABASE_URL?.trim() || null;
+  const databaseHost = process.env.DATABASE_HOST?.trim() || null;
+  const databaseName = process.env.DATABASE_NAME?.trim() || null;
+  const databaseUser = process.env.DATABASE_USER?.trim() || null;
+  const databasePassword = process.env.DATABASE_PASSWORD?.trim() || null;
+  const databasePort = optionalNumberEnv('DATABASE_PORT', 5432);
+  const databaseSsl = optionalBooleanEnv(
+    'DATABASE_SSL',
+    (process.env.NODE_ENV ?? 'development') === 'production',
+  );
+  const rawManagementChannelId = process.env.MANAGEMENT_CHANNEL_ID?.trim();
+  const managementChannelId = rawManagementChannelId
+    ? privateChannelIdEnv('MANAGEMENT_CHANNEL_ID')
+    : null;
   if (rawAiApiFormat !== 'openai-compatible' && rawAiApiFormat !== 'anthropic') {
     throw new Error('AI_API_FORMAT must be "openai-compatible" or "anthropic"');
   }
@@ -116,6 +147,39 @@ export function loadConfig(
   }
   if (Boolean(webhookUrl) !== Boolean(webhookSecret)) {
     throw new Error('WEBHOOK_URL and WEBHOOK_SECRET must be set together');
+  }
+  const hasDiscreteDatabaseConfig = Boolean(
+    databaseHost || databaseName || databaseUser || databasePassword,
+  );
+  if (databaseUrl && hasDiscreteDatabaseConfig) {
+    throw new Error('Set DATABASE_URL or the discrete DATABASE_* settings, not both');
+  }
+  if (options.requireDatabase !== false) {
+    if (databaseUrl) {
+      let parsedDatabaseUrl: URL;
+      try {
+        parsedDatabaseUrl = new URL(databaseUrl);
+      } catch {
+        throw new Error('DATABASE_URL must be a valid PostgreSQL connection URL');
+      }
+      if (
+        !['postgres:', 'postgresql:'].includes(parsedDatabaseUrl.protocol) ||
+        !parsedDatabaseUrl.hostname ||
+        !parsedDatabaseUrl.pathname.slice(1)
+      ) {
+        throw new Error('DATABASE_URL must include a PostgreSQL host and database name');
+      }
+    } else if (!databaseHost || !databaseName || !databaseUser || !databasePassword) {
+      throw new Error(
+        'Configure DATABASE_URL or DATABASE_HOST, DATABASE_PORT, DATABASE_NAME, DATABASE_USER, and DATABASE_PASSWORD',
+      );
+    }
+  }
+  if (databasePort < 1 || databasePort > 65535) {
+    throw new Error('DATABASE_PORT must be an integer between 1 and 65535');
+  }
+  if (options.requireManagementChannel && !managementChannelId) {
+    throw new Error('MANAGEMENT_CHANNEL_ID is required to import existing management data');
   }
   const hasAiSetting = Boolean(aiBaseUrl || apiKey || aiModel || process.env.AI_API_FORMAT);
   if (hasAiSetting && (!aiBaseUrl || !apiKey || !aiModel)) {
@@ -167,7 +231,14 @@ export function loadConfig(
     webhookUrl,
     webhookSecret,
     storageChannelId: privateChannelIdEnv('STORAGE_CHANNEL_ID'),
-    managementChannelId: privateChannelIdEnv('MANAGEMENT_CHANNEL_ID'),
+    managementChannelId,
+    databaseUrl,
+    databaseHost,
+    databasePort,
+    databaseName,
+    databaseUser,
+    databasePassword,
+    databaseSsl,
     ownerId: positiveIntegerEnv('OWNER_ID'),
     port: optionalNumberEnv('PORT', 3000),
     nodeEnv: optionalEnv('NODE_ENV', 'development'),

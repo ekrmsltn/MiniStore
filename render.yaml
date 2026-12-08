@@ -18,8 +18,10 @@ services:
         sync: false
       - key: STORAGE_CHANNEL_ID
         sync: false
-      - key: MANAGEMENT_CHANNEL_ID
+      - key: DATABASE_URL
         sync: false
+      - key: DATABASE_SSL
+        value: true
       - key: OWNER_ID
         sync: false
       - key: WEBHOOK_SECRET

@@ -11,10 +11,11 @@ const api = new Api(config.botToken);
 export interface AccessNotificationResult {
   notified: boolean;
   recipients: number;
-  usedChannelFallback: boolean;
 }
 
-function displayName(user: Pick<UserEntity, 'firstName' | 'lastName' | 'username' | 'telegramId'>): string {
+function displayName(
+  user: Pick<UserEntity, 'firstName' | 'lastName' | 'username' | 'telegramId'>,
+): string {
   const name = [user.firstName, user.lastName].filter(Boolean).join(' ').trim();
   return (name || (user.username ? `@${user.username}` : `User ${user.telegramId}`))
     .replace(/\p{Cc}/gu, ' ')
@@ -41,8 +42,7 @@ export async function notifyAdminsOfAccessRequest(
   user: UserEntity,
 ): Promise<AccessNotificationResult> {
   const name = displayName(user);
-  const message =
-    `New MiniStore access request\n\n${name}\nTelegram ID: ${user.telegramId}`;
+  const message = `New MiniStore access request\n\n${name}\nTelegram ID: ${user.telegramId}`;
   const reply_markup = {
     inline_keyboard: [
       [
@@ -70,20 +70,14 @@ export async function notifyAdminsOfAccessRequest(
   );
 
   if (recipients > 0) {
-    return { notified: true, recipients, usedChannelFallback: false };
+    return { notified: true, recipients };
   }
 
-  try {
-    await api.sendMessage(config.managementChannelId, message, { reply_markup });
-    return { notified: true, recipients: 1, usedChannelFallback: true };
-  } catch (err) {
-    logger.error({
-      err,
-      requestUserId: user.telegramId,
-      msg: 'Could not deliver access request to admins or Management Channel',
-    });
-    return { notified: false, recipients: 0, usedChannelFallback: false };
-  }
+  logger.warn({
+    requestUserId: user.telegramId,
+    msg: 'Could not deliver access request directly to any admin',
+  });
+  return { notified: false, recipients: 0 };
 }
 
 export async function notifyUserOfAccessDecision(

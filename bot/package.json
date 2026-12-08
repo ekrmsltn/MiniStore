@@ -8,8 +8,9 @@
     "dev": "tsx watch main.ts",
     "build": "tsc",
     "start": "node dist/main.js",
+    "db:import-management": "npm run build && node dist/import-management-channel.js",
     "mtproto:login": "tsx scripts/create-mtproto-session.ts",
-    "lint": "eslint bot.ts config.ts errors.ts health.ts logger.ts main.ts models.ts private-chat.ts webhook.ts handlers services telegram",
+    "lint": "eslint bot.ts config.ts errors.ts health.ts logger.ts main.ts models.ts private-chat.ts webhook.ts import-management-channel.ts database handlers services telegram",
     "format": "prettier --write *.ts handlers services telegram",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -19,6 +20,7 @@
     "express": "^5.3.0",
     "grammy": "^1.27.0",
     "helmet": "^8.0.0",
+    "pg": "^8.23.1",
     "pino": "^9.4.0",
     "pino-http": "^10.3.0",
     "pino-pretty": "^13.2.0",
@@ -27,6 +29,7 @@
   "devDependencies": {
     "@types/express": "^5.0.0",
     "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "eslint": "^9.0.0",
     "prettier": "^3.3.0",
@@ -38,6 +41,7 @@
     "vitest": "^5.0.5"
   },
   "overrides": {
-    "minimatch": "^11.0.4"
+    "cross-spawn": "^7.1.2",
+    "minimatch": "^11.0.11"
   }
 }
