@@ -95,7 +95,7 @@ need this variable afterward.
 | `STORAGE_CHANNEL_ID`    | Private Storage Channel ID in `-100...` format    |
 | `DATABASE_URL`          | PostgreSQL connection URL (alternative to discrete settings) |
 | `DATABASE_HOST`         | PostgreSQL server host (alternative to `DATABASE_URL`) |
-| `DATABASE_PORT`         | PostgreSQL port; defaults to `5432` |
+| `DATABASE_PORT`         | Optional PostgreSQL port; defaults to `5433` when using discrete settings |
 | `DATABASE_NAME`         | PostgreSQL database name |
 | `DATABASE_USER`         | PostgreSQL login user |
 | `DATABASE_PASSWORD`     | PostgreSQL login password |

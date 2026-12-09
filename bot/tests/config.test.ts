@@ -25,7 +25,7 @@ describe('Configuration', () => {
       expect(config.port).toBe(3000);
       expect(config.nodeEnv).toBe('test');
       expect(config.telegramUserSession).toBe('test-telegram-user-session');
-      expect(config.databasePort).toBe(5432);
+      expect(config.databasePort).toBe(5433);
       expect(config.databaseUrl).toBe('postgresql://ministore:test-password@localhost:5432/ministore_test');
     });
 

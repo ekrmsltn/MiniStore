@@ -12,7 +12,7 @@ Copy `.env.example` to `.env` at the repository root and set:
 | `STORAGE_CHANNEL_ID`    | Private channel holding original media messages                 |
 | `DATABASE_URL`          | PostgreSQL URL; alternative to the discrete connection settings  |
 | `DATABASE_HOST`         | PostgreSQL server host                                           |
-| `DATABASE_PORT`         | PostgreSQL port; defaults to `5432`                              |
+| `DATABASE_PORT`         | Optional PostgreSQL port; defaults to `5433`                     |
 | `DATABASE_NAME`         | PostgreSQL database name                                         |
 | `DATABASE_USER`         | PostgreSQL login user                                            |
 | `DATABASE_PASSWORD`     | PostgreSQL password                                              |

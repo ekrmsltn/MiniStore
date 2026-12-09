@@ -126,7 +126,7 @@ export function loadConfig(
   const databaseName = process.env.DATABASE_NAME?.trim() || null;
   const databaseUser = process.env.DATABASE_USER?.trim() || null;
   const databasePassword = process.env.DATABASE_PASSWORD?.trim() || null;
-  const databasePort = optionalNumberEnv('DATABASE_PORT', 5432);
+  const databasePort = optionalNumberEnv('DATABASE_PORT', 5433);
   const databaseSsl = optionalBooleanEnv(
     'DATABASE_SSL',
     (process.env.NODE_ENV ?? 'development') === 'production',
