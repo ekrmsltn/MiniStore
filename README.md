@@ -78,6 +78,18 @@ cd bot
 npm run dev
 ```
 
+If you use ngrok to expose your local bot to Telegram, run this command in a
+separate terminal:
+
+```bash
+ngrok http 3000
+```
+
+Set `WEBHOOK_URL` in the repository-root `.env` to the HTTPS forwarding address
+shown by ngrok, followed by `/telegram/webhook` (for example,
+`https://your-ngrok-address.ngrok-free.app/telegram/webhook`), then restart the
+bot. Keep ngrok running while you use the bot.
+
 The existing `TELEGRAM_USER_SESSION` is reused. Generate a new session only if
 the current one is revoked or you need to authenticate a different owner
 account. See the [operations guide](./docs/operations.md) for channel
