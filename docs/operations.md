@@ -4,30 +4,53 @@
 
 Copy `.env.example` to `.env` at the repository root and set:
 
-| Variable                | Purpose                                                         |
-| ----------------------- | --------------------------------------------------------------- |
-| `BOT_TOKEN`             | Telegram Bot API token                                          |
-| `API_ID`, `API_HASH`    | Telegram MTProto application credentials                        |
-| `TELEGRAM_USER_SESSION` | Authenticated owner session for reading private channel history |
-| `STORAGE_CHANNEL_ID`    | Private channel holding original media messages                 |
-| `DATABASE_URL`          | PostgreSQL URL; alternative to the discrete connection settings |
-| `DATABASE_HOST`         | PostgreSQL server host                                          |
-| `DATABASE_PORT`         | Optional PostgreSQL port; defaults to `5433`                    |
-| `DATABASE_NAME`         | PostgreSQL database name                                        |
-| `DATABASE_USER`         | PostgreSQL login user                                           |
-| `DATABASE_PASSWORD`     | PostgreSQL password                                             |
-| `DATABASE_SSL`          | Whether to use TLS; defaults on in production                   |
-| `MANAGEMENT_CHANNEL_ID` | Required only for the one-time read-only import                 |
-| `OWNER_ID`              | Numeric Telegram ID of the owner                                |
-| `WEBHOOK_URL`           | Public HTTPS webhook URL ending in `/telegram/webhook`          |
-| `WEBHOOK_SECRET`        | Random secret used to authenticate Telegram webhook requests    |
-| `PORT`                  | Health/status listener port; defaults to `3000`                 |
-| `NODE_ENV`              | Runtime environment                                             |
-| `LOG_LEVEL`             | Pino log level; defaults to `info`                              |
-| `AI_BASE_URL`           | Required AI provider API base URL                               |
-| `API_KEY`               | Required AI provider API key; never put it in prompts or logs   |
-| `AI_MODEL`              | Required model identifier accepted by the selected provider     |
-| `AI_API_FORMAT`         | API format: `openai-compatible` (default) or `anthropic`        |
+| Variable                | Purpose                                                             |
+| ----------------------- | ------------------------------------------------------------------- |
+| `BOT_TOKEN`             | Telegram Bot API token                                              |
+| `API_ID`, `API_HASH`    | Telegram MTProto application credentials                            |
+| `TELEGRAM_USER_SESSION` | Authenticated owner session for reading private channel history     |
+| `STORAGE_CHANNEL_ID`    | Private channel holding original media messages                     |
+| `DATABASE_URL`          | PostgreSQL URL; alternative to the discrete connection settings     |
+| `DATABASE_HOST`         | PostgreSQL server host                                              |
+| `DATABASE_PORT`         | Optional PostgreSQL port; defaults to `5433`                        |
+| `DATABASE_NAME`         | PostgreSQL database name                                            |
+| `DATABASE_USER`         | PostgreSQL login user                                               |
+| `DATABASE_PASSWORD`     | PostgreSQL password                                                 |
+| `DATABASE_SSL`          | Enable TLS when required by the PostgreSQL provider                 |
+| `NODE_EXTRA_CA_CERTS`   | Path to a custom CA PEM file when Node.js does not already trust it |
+| `MANAGEMENT_CHANNEL_ID` | Required only for the one-time read-only import                     |
+| `OWNER_ID`              | Numeric Telegram ID of the owner                                    |
+| `WEBHOOK_URL`           | Public HTTPS webhook URL ending in `/telegram/webhook`              |
+| `WEBHOOK_SECRET`        | Random secret used to authenticate Telegram webhook requests        |
+| `PORT`                  | Health/status listener port; defaults to `3000`                     |
+| `NODE_ENV`              | Runtime environment                                                 |
+| `LOG_LEVEL`             | Pino log level; defaults to `info`                                  |
+| `AI_BASE_URL`           | Required AI provider API base URL                                   |
+| `API_KEY`               | Required AI provider API key; never put it in prompts or logs       |
+| `AI_MODEL`              | Required model identifier accepted by the selected provider         |
+| `AI_API_FORMAT`         | API format: `openai-compatible` (default) or `anthropic`            |
+
+If your PostgreSQL provider requires a CA certificate that Node.js does not
+already trust, configure `NODE_EXTRA_CA_CERTS` to the certificate file's path
+and keep `DATABASE_SSL=true`. In this situation the CA setting is required;
+leave it unset only when Node.js already trusts the database server's CA. The
+variable must contain a file path, not the PEM certificate text. For local
+development, keep the certificate outside the repository (for example,
+`~/.config/ministore/certs/supabase-ca.crt`) and set its absolute path in the
+repository-root `.env`:
+
+```dotenv
+DATABASE_SSL=true
+NODE_EXTRA_CA_CERTS=/home/your-user/.config/ministore/certs/supabase-ca.crt
+```
+
+Run the `dev`, `start`, `db:import-management`, and `mtproto:login` npm scripts
+from `bot/`; they load the root `.env` with `dotenv-cli` before starting Node.
+This timing matters because Node reads `NODE_EXTRA_CA_CERTS` at process
+startup. Do not rely on Node's `--env-file` option for this variable. For
+Render, upload the CA as a Secret File and set `NODE_EXTRA_CA_CERTS` to its
+mounted path. For the configured `prod-ca-2021.crt` file, that path is
+`/etc/secrets/prod-ca-2021.crt`.
 
 Telegram updates are delivered through a webhook; long polling is not used.
 Set `WEBHOOK_URL` to the exact public HTTPS endpoint for this instance.
@@ -656,6 +679,61 @@ Unauthorized`, Telegram rejected `BOT_TOKEN`: replace it with the current
   the owner ID/session match and both the bot and owner account have the
   required Storage Channel membership and permissions. The Management Channel
   is only needed for a manual one-time import.
+- **PostgreSQL reports `SELF_SIGNED_CERT_IN_CHAIN`, `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, or a similar certificate error:** keep `DATABASE_SSL=true` and check the CA configuration; do not disable certificate verification. In local development, verify that the root `.env` contains the absolute path to the CA file and that you start MiniStore with `npm run dev` or `npm start` from `bot/` so `dotenv-cli` sets it before Node starts. Check that the file exists, is readable, and contains a PEM-encoded CA certificate:
+
+  ```bash
+  CA_FILE="$HOME/.config/ministore/certs/supabase-ca.crt"
+  test -r "$CA_FILE" && openssl x509 -in "$CA_FILE" -noout -subject -issuer -dates
+  ```
+
+  Substitute the actual local path if yours differs. The path in `.env` must
+  point to this same file; a path in the Render container is not a local path.
+  On Render, verify that the Secret File is mounted and that the service's
+  `NODE_EXTRA_CA_CERTS` environment value exactly matches its mounted path
+  (`/etc/secrets/prod-ca-2021.crt` for the file named above), then restart or
+  redeploy so the new process reads it. To test the local database connection
+  with certificate verification still enabled, run this from `bot/` after
+  installing dependencies:
+
+  ```bash
+  ./node_modules/.bin/dotenv -e ../.env --no-expand -- node -e '
+  const { Pool } = require("pg");
+  const config = process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL }
+    : {
+        host: process.env.DATABASE_HOST,
+        port: Number(process.env.DATABASE_PORT || 5433),
+        database: process.env.DATABASE_NAME,
+        user: process.env.DATABASE_USER,
+        password: process.env.DATABASE_PASSWORD,
+      };
+  if (process.env.DATABASE_SSL?.trim().toLowerCase() !== "true") {
+    console.error("Set DATABASE_SSL=true before running this TLS probe.");
+    process.exitCode = 1;
+  } else {
+    const pool = new Pool({
+      ...config,
+      ssl: { rejectUnauthorized: true },
+      max: 1,
+      connectionTimeoutMillis: 10000,
+    });
+    pool.query("SELECT 1")
+      .then(() => console.log("PostgreSQL TLS connection succeeded."))
+      .catch((error) => {
+        console.error(`PostgreSQL probe failed: ${error.code ?? error.message}`);
+        process.exitCode = 1;
+      })
+      .finally(() => pool.end());
+  }
+  '
+  ```
+
+  If the probe still fails, confirm that you downloaded the CA certificate
+  for the configured database from your provider, that the database hostname
+  and credentials are correct, and that your network can reach the database.
+  Never work around a certificate error with
+  `NODE_TLS_REJECT_UNAUTHORIZED=0` or `rejectUnauthorized: false`.
+
 - **Channel not found:** check the full `-100...` channel ID and confirm the owner session still belongs to the channel. The owner session checks archived and active dialogs, then cached entities; inspect logs for whether Bot API access or owner-session MTProto access failed.
 - **Webhook registration or Telegram API errors:** check outbound network
   access, bot token validity, the exact `WEBHOOK_URL`, and whether another

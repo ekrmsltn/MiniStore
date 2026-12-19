@@ -389,7 +389,12 @@ npm run build
 npm start
 ```
 
-`npm run dev` uses `tsx watch`; it restarts the process after source changes.
+The `dev`, `start`, `db:import-management`, and `mtproto:login` npm scripts load
+the repository-root `.env` into the child process before Node starts. This is
+required for startup-only settings such as `NODE_EXTRA_CA_CERTS`; see the
+[operations guide](./operations.md#configuration-and-secrets) for local CA
+setup and TLS troubleshooting. `npm run dev` uses Node's watch mode with the
+`tsx` import hook and restarts the process after source changes.
 After configuration validates, the first log is `Starting MiniStore...`,
 followed by `Health/status server started` and readiness messages. Startup
 configuration and module-loading errors are logged as

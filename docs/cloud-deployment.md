@@ -79,6 +79,11 @@ The Dockerfile installs dependencies, builds the TypeScript application, and
 starts it with its default command. Do not override that command unless you
 intend to replace the image's `CMD`.
 
+The Docker image starts the compiled app directly with the platform-provided
+environment; it does not load the repository-root `.env` or use the local
+`dotenv-cli` preload. The Render blueprint uses this Docker runtime, so set
+`NODE_EXTRA_CA_CERTS` to the mounted Secret File path in Render's environment.
+
 ## Configure environment variables
 
 Set these in the provider's runtime environment settings for either runtime.
@@ -86,31 +91,43 @@ For the one-time import, also set `MANAGEMENT_CHANNEL_ID`; the owner session
 must be able to read it. The importer is read-only and the running bot does not
 need this variable afterward.
 
-| Variable                | Required value                                    |
-| ----------------------- | ------------------------------------------------- |
-| `BOT_TOKEN`             | Telegram Bot API token                            |
-| `API_ID`                | Telegram API application ID                       |
-| `API_HASH`              | Telegram API application hash                     |
-| `TELEGRAM_USER_SESSION` | Authenticated owner MTProto session               |
-| `STORAGE_CHANNEL_ID`    | Private Storage Channel ID in `-100...` format    |
-| `DATABASE_URL`          | PostgreSQL connection URL (alternative to discrete settings) |
-| `DATABASE_HOST`         | PostgreSQL server host (alternative to `DATABASE_URL`) |
+| Variable                | Required value                                                            |
+| ----------------------- | ------------------------------------------------------------------------- |
+| `BOT_TOKEN`             | Telegram Bot API token                                                    |
+| `API_ID`                | Telegram API application ID                                               |
+| `API_HASH`              | Telegram API application hash                                             |
+| `TELEGRAM_USER_SESSION` | Authenticated owner MTProto session                                       |
+| `STORAGE_CHANNEL_ID`    | Private Storage Channel ID in `-100...` format                            |
+| `DATABASE_URL`          | PostgreSQL connection URL (alternative to discrete settings)              |
+| `DATABASE_HOST`         | PostgreSQL server host (alternative to `DATABASE_URL`)                    |
 | `DATABASE_PORT`         | Optional PostgreSQL port; defaults to `5433` when using discrete settings |
-| `DATABASE_NAME`         | PostgreSQL database name |
-| `DATABASE_USER`         | PostgreSQL login user |
-| `DATABASE_PASSWORD`     | PostgreSQL login password |
-| `DATABASE_SSL`          | `true` when the database requires TLS |
-| `OWNER_ID`              | Owner's numeric Telegram ID                       |
-| `WEBHOOK_URL`           | Public HTTPS URL ending in `/telegram/webhook`    |
-| `WEBHOOK_SECRET`        | Random 32–256 character webhook secret            |
-| `AI_BASE_URL`           | HTTPS base URL for the AI provider                |
-| `API_KEY`               | AI provider key                                   |
-| `AI_MODEL`              | Model identifier accepted by the provider         |
-| `NODE_ENV`              | `production`                                      |
+| `DATABASE_NAME`         | PostgreSQL database name                                                  |
+| `DATABASE_USER`         | PostgreSQL login user                                                     |
+| `DATABASE_PASSWORD`     | PostgreSQL login password                                                 |
+| `DATABASE_SSL`          | `true` when the database requires TLS                                     |
+| `NODE_EXTRA_CA_CERTS`   | Mounted CA file path when Node.js does not already trust the database CA  |
+| `OWNER_ID`              | Owner's numeric Telegram ID                                               |
+| `WEBHOOK_URL`           | Public HTTPS URL ending in `/telegram/webhook`                            |
+| `WEBHOOK_SECRET`        | Random 32–256 character webhook secret                                    |
+| `AI_BASE_URL`           | HTTPS base URL for the AI provider                                        |
+| `API_KEY`               | AI provider key                                                           |
+| `AI_MODEL`              | Model identifier accepted by the provider                                 |
+| `NODE_ENV`              | `production`                                                              |
 
 `AI_API_FORMAT` is optional and defaults to `openai-compatible`; set it to
 `anthropic` for the provider's Anthropic Messages API. `LOG_LEVEL` is also
 optional and defaults to `info`.
+
+If PostgreSQL requires a CA certificate that Node.js does not already trust,
+upload the certificate as a secret file in the hosting platform and set
+`NODE_EXTRA_CA_CERTS` to its mounted file path. On Render, a secret file named
+`prod-ca-2021.crt` is mounted at `/etc/secrets/prod-ca-2021.crt`, so set the
+variable to that path. The variable contains a path, not the certificate text;
+Node.js reads it when the process starts. Keep `DATABASE_SSL=true` enabled so
+the server certificate is still validated.
+For `SELF_SIGNED_CERT_IN_CHAIN` and other TLS startup failures, follow the
+[PostgreSQL TLS troubleshooting steps](./operations.md#troubleshooting) as well;
+they explain how to verify the file and test a strict-TLS database connection.
 
 Set `WEBHOOK_URL` to the service's stable, public HTTPS address plus
 `/telegram/webhook`. Do not use a private/internal service address or a

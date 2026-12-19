@@ -22,6 +22,8 @@ services:
         sync: false
       - key: DATABASE_SSL
         value: true
+      - key: NODE_EXTRA_CA_CERTS
+        sync: false
       - key: OWNER_ID
         sync: false
       - key: WEBHOOK_SECRET
