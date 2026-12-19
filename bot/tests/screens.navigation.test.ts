@@ -1,5 +1,11 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMockFolder, createMockResource, resetEnv, setupEnv } from './helpers';
+import {
+  createMockFolder,
+  createMockResource,
+  createMockUser,
+  resetEnv,
+  setupEnv,
+} from './helpers';
 
 describe('Store screen navigation', () => {
   const root = createMockFolder({ id: 'folder:root-folder', name: 'Root folder' });
@@ -29,9 +35,14 @@ describe('Store screen navigation', () => {
   const users = {
     canAccessStore: vi.fn(() => true),
     getUserById: vi.fn(() => ({ favorites: [resource.id] })),
+    getAllUsers: vi.fn(() => []),
     isAdmin: vi.fn(() => false),
   };
   const permissions = { hasPermission: vi.fn(() => false) };
+  const assistant = {
+    isAssistantConfigured: () => false,
+    cancelAssistantConversation: vi.fn(),
+  };
   const visibility = {
     canAccessFolder: vi.fn(() => true),
     canAccessResource: vi.fn(() => true),
@@ -41,6 +52,8 @@ describe('Store screen navigation', () => {
     setupEnv();
     vi.resetModules();
     permissions.hasPermission.mockReset().mockReturnValue(false);
+    assistant.cancelAssistantConversation.mockReset();
+    users.getAllUsers.mockReset().mockReturnValue([]);
     index.getFolder.mockImplementation((id: string) =>
       [root, parent, current].find((folder) => folder.id === id),
     );
@@ -63,7 +76,7 @@ describe('Store screen navigation', () => {
     }));
     vi.doMock('../services/permissions', () => permissions);
     vi.doMock('../services/visibility', () => visibility);
-    vi.doMock('../services/assistant', () => ({ isAssistantConfigured: () => false }));
+    vi.doMock('../services/assistant', () => assistant);
     vi.doMock('../services/folders', () => ({
       getFolderBreadcrumb: () => [root, parent, current],
       getDeletedFolders: () => [],
@@ -159,5 +172,174 @@ describe('Store screen navigation', () => {
     expect(buttons.map((button: { callback_data?: string }) => button.callback_data)).toContain(
       'lib:restore-version:file:1',
     );
+  });
+
+  it('clears a pending text action when opening the store or starting an upload', async () => {
+    const {
+      assistantFlowActive,
+      assistantPromptMessages,
+      assistantThinkingMessages,
+      getAssistantPromptMessageKey,
+      textActionState,
+    } = await import('../handlers/state');
+    const { promptForText, showHome } = await import('../handlers/screens');
+    const {
+      promptForUpload,
+      uploadFolderState,
+      uploadSetupState,
+      uploadVersionState,
+      uploadVisibilityState,
+    } = await import('../handlers/uploads');
+    const ctx = {
+      from: { id: 12345 },
+      reply: vi.fn(),
+      api: { deleteMessage: vi.fn() },
+    };
+
+    assistantFlowActive.add(12345);
+    textActionState.set(12345, { type: 'assistant-question' });
+    assistantPromptMessages.set(getAssistantPromptMessageKey(12345, 1), {
+      userId: 12345,
+      chatId: 12345,
+      promptMessageId: 1,
+      replyMessageId: 2,
+      conversationPrefixLength: 0,
+    });
+    assistantThinkingMessages.set(12345, { chatId: 12345, messageId: 3 });
+    await showHome(ctx as never);
+    expect(assistantFlowActive.has(12345)).toBe(false);
+    expect(textActionState.has(12345)).toBe(false);
+    expect(assistantPromptMessages.size).toBe(0);
+    expect(assistantThinkingMessages.has(12345)).toBe(false);
+    expect(assistant.cancelAssistantConversation).toHaveBeenCalledWith(12345);
+    expect(ctx.api.deleteMessage).toHaveBeenCalledWith(12345, 3);
+
+    assistantFlowActive.add(12345);
+    textActionState.set(12345, { type: 'assistant-question' });
+    assistantPromptMessages.set(getAssistantPromptMessageKey(12345, 4), {
+      userId: 12345,
+      chatId: 12345,
+      promptMessageId: 4,
+      replyMessageId: 5,
+      conversationPrefixLength: 0,
+    });
+    await promptForUpload(ctx as never, 12345, { type: 'new', folderId: null });
+    expect(assistantFlowActive.has(12345)).toBe(false);
+    expect(textActionState.has(12345)).toBe(false);
+    expect(assistantPromptMessages.size).toBe(0);
+
+    assistantFlowActive.add(12345);
+    textActionState.set(12345, { type: 'assistant-question' });
+    assistantPromptMessages.set(getAssistantPromptMessageKey(12345, 6), {
+      userId: 12345,
+      chatId: 12345,
+      promptMessageId: 6,
+      replyMessageId: 7,
+      conversationPrefixLength: 0,
+    });
+    await promptForText(ctx as never, { type: 'search' }, 'Send a search phrase.');
+    expect(assistantFlowActive.has(12345)).toBe(false);
+    expect(textActionState.get(12345)).toEqual({ type: 'search' });
+    expect(assistantPromptMessages.size).toBe(0);
+    expect(uploadSetupState.has(12345)).toBe(false);
+
+    uploadFolderState.set(12345, null);
+    uploadVersionState.set(12345, resource.id);
+    uploadVisibilityState.set(12345, { mode: 'private' });
+    uploadSetupState.set(12345, { folderId: null, userIds: new Set() });
+    await promptForText(ctx as never, { type: 'assistant-question' }, 'Ask a question.');
+    expect(uploadFolderState.has(12345)).toBe(false);
+    expect(uploadVersionState.has(12345)).toBe(false);
+    expect(uploadVisibilityState.has(12345)).toBe(false);
+    expect(uploadSetupState.has(12345)).toBe(false);
+  });
+
+  it('clears assistant and upload state when navigating to another screen', async () => {
+    const {
+      assistantFlowActive,
+      assistantPromptMessages,
+      assistantThinkingMessages,
+      getAssistantPromptMessageKey,
+      textActionState,
+    } = await import('../handlers/state');
+    const { showFavorites } = await import('../handlers/screens');
+    const { uploadFolderState, uploadSetupState } = await import('../handlers/uploads');
+    const ctx = {
+      from: { id: 12345 },
+      reply: vi.fn(),
+      api: { deleteMessage: vi.fn() },
+    };
+
+    assistantFlowActive.add(12345);
+    textActionState.set(12345, { type: 'assistant-question' });
+    assistantPromptMessages.set(getAssistantPromptMessageKey(12345, 10), {
+      userId: 12345,
+      chatId: 12345,
+      promptMessageId: 10,
+      replyMessageId: 11,
+      conversationPrefixLength: 0,
+    });
+    assistantThinkingMessages.set(12345, { chatId: 12345, messageId: 12 });
+    uploadFolderState.set(12345, null);
+    uploadSetupState.set(12345, { folderId: null, userIds: new Set() });
+
+    await showFavorites(ctx as never);
+
+    expect(assistantFlowActive.has(12345)).toBe(false);
+    expect(textActionState.has(12345)).toBe(false);
+    expect(assistantPromptMessages.size).toBe(0);
+    expect(assistantThinkingMessages.has(12345)).toBe(false);
+    expect(uploadFolderState.has(12345)).toBe(false);
+    expect(uploadSetupState.has(12345)).toBe(false);
+    expect(ctx.api.deleteMessage).toHaveBeenCalledWith(12345, 12);
+  });
+
+  it('discards visibility drafts when navigating away from customization', async () => {
+    const { customVisibilitySelections } = await import('../handlers/state');
+    const { showFavorites } = await import('../handlers/screens');
+    const ctx = {
+      from: { id: 12345 },
+      reply: vi.fn(),
+    };
+    const draftKey = '12345:resource:draft-target';
+    customVisibilitySelections.set(draftKey, new Set([54321]));
+
+    await showFavorites(ctx as never);
+
+    expect(customVisibilitySelections.has(draftKey)).toBe(false);
+  });
+
+  it('uses a paginated, non-Markdown user list for the admin users screen', async () => {
+    const accountList = Array.from({ length: 17 }, (_, index) =>
+      createMockUser({
+        telegramId: index + 100,
+        firstName: index === 0 ? '*[Alice](tg://user?id=999)*' : `Account ${index}`,
+      }),
+    );
+    users.getAllUsers.mockReturnValue(accountList);
+    permissions.hasPermission.mockReturnValue(true);
+    const { showAdminUsers } = await import('../handlers/screens/admin');
+    const ctx = {
+      from: { id: 12345 },
+      reply: vi.fn(),
+    };
+
+    await showAdminUsers(ctx as never);
+
+    const [text, options] = ctx.reply.mock.calls[0];
+    const buttons = options.reply_markup.inline_keyboard.flat();
+    expect(text).toContain('Users (17) · page 1/3');
+    expect(
+      buttons.some((button: { text: string }) => button.text === '👤 *[Alice](tg://user?id=999)*'),
+    ).toBe(true);
+    expect(
+      buttons.some(
+        (button: { callback_data?: string }) => button.callback_data === 'admin:users:1',
+      ),
+    ).toBe(true);
+    expect(options.parse_mode).toBeUndefined();
+
+    await showAdminUsers(ctx as never, 2);
+    expect(ctx.reply.mock.calls[1][0]).toContain('Users (17) · page 3/3');
   });
 });

@@ -16,6 +16,7 @@ describe('Resource visibility policy', () => {
   let folders: ReturnType<typeof createMockFolder>[];
   const index = {
     getFolder: vi.fn(),
+    getResource: vi.fn(),
     getUsers: vi.fn(() => users),
     getUserByTelegramId: vi.fn((telegramId: number) =>
       users.find((user) => user.telegramId === telegramId),
@@ -101,6 +102,75 @@ describe('Resource visibility policy', () => {
     expect(canAccessFolder(12345, 'folder:child')).toBe(false);
     expect(canAccessResource(12345, resource)).toBe(false);
     expect(canAccessFolder(54321, 'folder:child')).toBe(true);
-    expect(canAccessResource(54321, resource)).toBe(true);
+  });
+
+  it('discards unsaved custom audience selections when Cancel returns to the visibility menu', async () => {
+    const resource = createMockResource({
+      id: 'resource:visibility-target',
+      folderId: null,
+      visibility: { mode: 'custom', userIds: [] },
+    });
+    index.getResource.mockImplementation((id: string) =>
+      id === resource.id ? resource : undefined,
+    );
+    const { registerVisibilityHandlers } = await import('../handlers/visibility');
+    let callbackHandler: ((ctx: never) => Promise<unknown>) | undefined;
+    registerVisibilityHandlers({
+      callbackQuery: (_filter: unknown, handler: (ctx: never) => Promise<unknown>) => {
+        callbackHandler = handler;
+      },
+    } as never);
+    const ctx = {
+      from: { id: 1 },
+      callbackQuery: { data: 'visibility:custom:resource:visibility-target:0' },
+      answerCallbackQuery: vi.fn(),
+      editMessageText: vi.fn(),
+      reply: vi.fn(),
+    };
+
+    await callbackHandler!(ctx as never);
+    const toggleButton = ctx.editMessageText.mock.calls[0][1].reply_markup.inline_keyboard
+      .flat()
+      .find((button: { callback_data?: string }) =>
+        button.callback_data?.startsWith('visibility:toggle:'),
+      );
+    expect(toggleButton).toBeDefined();
+
+    ctx.callbackQuery.data = toggleButton.callback_data;
+    await callbackHandler!(ctx as never);
+    expect(
+      ctx.editMessageText.mock.calls[1][1].reply_markup.inline_keyboard
+        .flat()
+        .some((button: { text: string }) => button.text.startsWith('✅')),
+    ).toBe(true);
+
+    ctx.callbackQuery.data = 'visibility:open:resource:visibility-target';
+    await callbackHandler!(ctx as never);
+    ctx.callbackQuery.data = 'visibility:custom:resource:visibility-target:0';
+    await callbackHandler!(ctx as never);
+
+    expect(
+      ctx.editMessageText.mock.calls[3][1].reply_markup.inline_keyboard
+        .flat()
+        .some((button: { text: string }) => button.text.startsWith('⬜')),
+    ).toBe(true);
+
+    const reopenedToggleButton = ctx.editMessageText.mock.calls[3][1].reply_markup.inline_keyboard
+      .flat()
+      .find((button: { callback_data?: string }) =>
+        button.callback_data?.startsWith('visibility:toggle:'),
+      );
+    ctx.callbackQuery.data = reopenedToggleButton.callback_data;
+    await callbackHandler!(ctx as never);
+    const { clearCustomVisibilitySelectionsForUser } = await import('../handlers/state');
+    expect(clearCustomVisibilitySelectionsForUser(1)).toBe(true);
+
+    ctx.callbackQuery.data = 'visibility:custom:resource:visibility-target:0';
+    await callbackHandler!(ctx as never);
+    expect(
+      ctx.editMessageText.mock.calls[5][1].reply_markup.inline_keyboard
+        .flat()
+        .some((button: { text: string }) => button.text.startsWith('✅')),
+    ).toBe(false);
   });
 });

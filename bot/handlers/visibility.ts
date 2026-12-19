@@ -8,9 +8,9 @@ import type { Visibility } from '../models';
 import { renderScreen } from './screens/shared';
 import { showAdminFolder } from './screens/admin';
 import { showResource } from './screens';
+import { customVisibilitySelections } from './state';
 
 type VisibilityTarget = { type: 'resource' | 'folder'; id: string };
-const customSelections = new Map<string, Set<number>>();
 const CUSTOM_PAGE_SIZE = 8;
 
 function getTarget(type: string, token: string): VisibilityTarget | undefined {
@@ -134,6 +134,7 @@ async function showCustomAccounts(
     ctx,
     `Select active approved accounts for this ${targetDescription(target)}. The owner always has access.${pageLabel}\nSelected: ${selected.size}`,
     keyboard,
+    true,
   );
 }
 
@@ -154,15 +155,25 @@ export function registerVisibilityHandlers(bot: Bot<Context>): void {
     if (!target) return ctx.reply('Invalid visibility action.');
 
     if (!canManageTarget(actorId, target)) {
-      customSelections.delete(targetKey(actorId, target));
+      customVisibilitySelections.delete(targetKey(actorId, target));
       return ctx.reply('You can no longer access or manage this item.');
     }
 
-    if (action === 'open') return showVisibilityMenu(ctx, target);
+    if (action === 'open') {
+      customVisibilitySelections.delete(targetKey(actorId, target));
+      return showVisibilityMenu(ctx, target);
+    }
     if (action === 'custom') {
       const key = targetKey(actorId, target);
-      if (!customSelections.has(key)) customSelections.set(key, getInitialSelection(target));
-      return showCustomAccounts(ctx, target, Number(value || 0), customSelections.get(key)!);
+      if (!customVisibilitySelections.has(key)) {
+        customVisibilitySelections.set(key, getInitialSelection(target));
+      }
+      return showCustomAccounts(
+        ctx,
+        target,
+        Number(value || 0),
+        customVisibilitySelections.get(key)!,
+      );
     }
     if (action === 'toggle') {
       const page = Number(value);
@@ -178,19 +189,19 @@ export function registerVisibilityHandlers(bot: Bot<Context>): void {
         return ctx.reply('Only active approved accounts can be selected.');
       }
       const key = targetKey(actorId, target);
-      const selected = customSelections.get(key) ?? getInitialSelection(target);
+      const selected = customVisibilitySelections.get(key) ?? getInitialSelection(target);
       if (selected.has(telegramId)) selected.delete(telegramId);
       else if (selected.size < 200) selected.add(telegramId);
       else return ctx.reply('A customized audience can contain at most 200 accounts.');
-      customSelections.set(key, selected);
+      customVisibilitySelections.set(key, selected);
       return showCustomAccounts(ctx, target, page, selected);
     }
     if (action === 'save') {
       const key = targetKey(actorId, target);
-      const selection = customSelections.get(key);
+      const selection = customVisibilitySelections.get(key);
       if (!selection) return showVisibilityMenu(ctx, target);
       const visibility: Visibility = { mode: 'custom', userIds: [...selection] };
-      customSelections.delete(key);
+      customVisibilitySelections.delete(key);
       if (target.type === 'resource') {
         await updateResourceVisibility(target.id, visibility, actorId);
         return showResource(ctx, target.id);

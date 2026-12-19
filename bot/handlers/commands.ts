@@ -1,13 +1,7 @@
-import { Bot, Context, InlineKeyboard } from 'grammy';
+import { Bot, Context } from 'grammy';
 import { loadConfig } from '../config';
 import logger from '../logger';
-import {
-  requestAccess,
-  canAccessStore,
-  getUserById,
-  getAllUsers,
-  createOwnerRecord,
-} from '../services/users';
+import { requestAccess, canAccessStore, getUserById, createOwnerRecord } from '../services/users';
 import { index } from '../telegram/index';
 import { notifyAdminsOfAccessRequest } from '../services/notifications';
 import { hasPermission } from '../services/permissions';
@@ -16,13 +10,7 @@ import {
   getAssistantUsageStatus,
   isAssistantConfigured,
 } from '../services/assistant';
-import {
-  promptForUpload,
-  uploadFolderState,
-  uploadSetupState,
-  uploadVersionState,
-  uploadVisibilityState,
-} from './uploads';
+import { promptForUpload, clearUploadState } from './uploads';
 import {
   deleteAssistantThinkingMessage,
   formatAssistantUsage,
@@ -31,9 +19,11 @@ import {
 import {
   assistantCancelHint,
   assistantFlowActive,
+  clearCustomVisibilitySelectionsForUser,
   clearAssistantPromptMessages,
   textActionState,
 } from './state';
+import { prepareForNavigation } from './screens/shared';
 import {
   getAdminKeyboard,
   getHomeKeyboard,
@@ -41,10 +31,30 @@ import {
   promptForText,
   showPendingRequests,
   showHome,
+  showAdminUsers,
 } from './screens';
 import { registerCallbackHandlers } from './callbacks';
 
 const config = loadConfig();
+
+export function formatHelpMessage(includeAdminCommands: boolean): string {
+  return (
+    '📋 *MiniStore Help*\n\n' +
+    '/start — Open the store or request access\n' +
+    '/store — Browse files, search, favorites, and profile\n' +
+    '/search — Search files by title, tags, or description\n' +
+    '/upload — Upload a file to MiniStore (requires upload_resources permission)\n' +
+    '/ask <question> — Ask the MiniStore assistant (or use its menu button)\n' +
+    '/usage — Check your assistant request usage and next reset\n' +
+    '/status — Check your account status\n' +
+    '/cancel — Cancel an assistant question or pending action\n' +
+    '/help — Show this help message' +
+    (includeAdminCommands
+      ? '\n\nAdmin commands:\n/admin — Open admin tools\n/users — Manage users (user-management permission)\n/requests — Review access requests (user-management permission)'
+      : '') +
+    '\n\nIf you need assistance, contact an administrator.'
+  );
+}
 
 export function registerCommandHandlers(bot: Bot<Context>): void {
   /**
@@ -55,6 +65,7 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
     if (!user) return;
 
     const telegramId = user.id;
+    await prepareForNavigation(ctx, telegramId);
     const username = user.username || null;
     const firstName = user.first_name || null;
     const lastName = user.last_name || null;
@@ -140,19 +151,11 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
   /**
    * /help command.
    */
-  bot.command('help', (ctx) => {
-    return ctx.reply(
-      '📋 *MiniStore Help*\n\n' +
-        '/start — Open the store or request access\n' +
-        '/store — Browse files, search, favorites, and profile\n' +
-        '/search — Search files by title, tags, or description\n' +
-        '/upload — Upload a file to MiniStore (admins)\n' +
-        '/ask <question> — Ask the MiniStore assistant (or use its menu button)\n' +
-        '/usage — Check your assistant request usage and next reset\n' +
-        '/help — Show this help message\n\n' +
-        'If you need assistance, contact an administrator.',
-      { parse_mode: 'Markdown' },
-    );
+  bot.command('help', async (ctx) => {
+    if (ctx.from) await prepareForNavigation(ctx, ctx.from.id);
+    return ctx.reply(formatHelpMessage(Boolean(ctx.from && isAdminUser(ctx.from.id))), {
+      parse_mode: 'Markdown',
+    });
   });
 
   bot.command('ask', async (ctx) => {
@@ -166,6 +169,7 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
       );
     }
 
+    clearUploadState(telegramId);
     const question = ctx.match.trim();
     assistantFlowActive.add(telegramId);
     if (!question) {
@@ -185,6 +189,7 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
     if (!telegramId || !canAccessStore(telegramId)) {
       return ctx.reply('You need an active MiniStore account to view assistant usage.');
     }
+    await prepareForNavigation(ctx, telegramId);
     return ctx.reply(formatAssistantUsage(getAssistantUsageStatus(telegramId)));
   });
 
@@ -199,6 +204,7 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
         'The MiniStore assistant is not configured. Please contact an administrator.',
       );
     }
+    clearUploadState(telegramId);
     assistantFlowActive.add(telegramId);
     return promptForText(
       ctx,
@@ -236,18 +242,15 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
     cancelAssistantConversation(telegramId);
     clearAssistantPromptMessages(telegramId);
     if (cancelledAssistant) await deleteAssistantThinkingMessage(ctx, telegramId);
-    const cancelledUploadSession = uploadFolderState.delete(telegramId);
-    const cancelledUploadSetup = uploadSetupState.delete(telegramId);
-    const cancelledUpload = cancelledUploadSession || cancelledUploadSetup;
-    uploadVisibilityState.delete(telegramId);
-    const cancelledVersion = uploadVersionState.delete(telegramId);
+    const cancelledUpload = clearUploadState(telegramId);
+    const cancelledVisibility = clearCustomVisibilitySelectionsForUser(telegramId);
     const cancelledTextAction = textActionState.delete(telegramId);
     if (cancelledAssistant && canAccessStore(telegramId)) {
       return ctx.reply('✅ Assistant conversation cancelled. MiniStore — choose an action:', {
         reply_markup: getHomeKeyboard(telegramId),
       });
     }
-    const hadPendingAction = cancelledUpload || cancelledVersion || cancelledTextAction;
+    const hadPendingAction = cancelledUpload || cancelledVisibility || cancelledTextAction;
     await ctx.reply(
       hadPendingAction ? '✅ Pending action cancelled.' : 'There is nothing to cancel.',
     );
@@ -259,6 +262,7 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
   bot.command('status', async (ctx) => {
     const user = ctx.from;
     if (!user) return;
+    await prepareForNavigation(ctx, user.id);
 
     try {
       if (!index.isInitialized()) {
@@ -303,6 +307,7 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
   bot.command('admin', async (ctx) => {
     const user = ctx.from;
     if (!user) return;
+    await prepareForNavigation(ctx, user.id);
 
     try {
       if (!isAdminUser(user.id)) {
@@ -332,21 +337,7 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
       return ctx.reply('❌ You do not have permission to manage users.');
     }
 
-    const users = getAllUsers();
-    const text =
-      `👥 *All Users (${users.length})*\n\n` +
-      users
-        .slice(0, 20)
-        .map((u) => {
-          const name = u.firstName || u.username || `ID:${u.telegramId}`;
-          return `• ${name} — ${u.role}`;
-        })
-        .join('\n');
-
-    await ctx.reply(text, {
-      parse_mode: 'Markdown',
-      reply_markup: new InlineKeyboard().text('← Admin menu', 'admin:home'),
-    });
+    return showAdminUsers(ctx);
   });
 
   /**

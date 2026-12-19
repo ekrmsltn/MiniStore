@@ -6,6 +6,7 @@ import {
   askAssistantWithResources,
   AssistantCancelledError,
   AssistantProviderError,
+  cancelAssistantConversation,
   AssistantUsageStatus,
   getAssistantConversationLength,
   getAssistantUsageStatus,
@@ -17,9 +18,24 @@ import {
   assistantFlowActive,
   assistantThinkingMessages,
   AssistantPromptMessage,
+  clearAssistantPromptMessages,
   rememberAssistantPrompt,
   textActionState,
 } from './state';
+
+export async function deactivateAssistantFlow(ctx: Context, telegramId: number): Promise<void> {
+  const wasActive = assistantFlowActive.delete(telegramId);
+  const hadPendingQuestion = textActionState.get(telegramId)?.type === 'assistant-question';
+  if (hadPendingQuestion) textActionState.delete(telegramId);
+  const hadThinkingMessage = assistantThinkingMessages.has(telegramId);
+
+  cancelAssistantConversation(telegramId);
+  clearAssistantPromptMessages(telegramId);
+
+  if (wasActive || hadPendingQuestion || hadThinkingMessage) {
+    await deleteAssistantThinkingMessage(ctx, telegramId);
+  }
+}
 
 export async function replyWithAssistant(
   ctx: Context,
@@ -38,6 +54,8 @@ export async function replyWithAssistant(
     });
   }
   try {
+    if (!assistantFlowActive.has(telegramId)) return;
+
     let assistantReply: Awaited<ReturnType<typeof askAssistantWithResources>>;
     try {
       assistantReply = await askAssistantWithResources(

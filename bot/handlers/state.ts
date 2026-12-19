@@ -9,6 +9,7 @@ export type TextAction =
   | { type: 'resource-category'; resourceId: string };
 
 export const textActionState = new Map<number, TextAction>();
+export const customVisibilitySelections = new Map<string, Set<number>>();
 export const assistantFlowActive = new Set<number>();
 export const assistantThinkingMessages = new Map<number, { chatId: number; messageId: number }>();
 export interface AssistantPromptMessage {
@@ -22,6 +23,18 @@ export interface AssistantPromptMessage {
 const MAX_TRACKED_ASSISTANT_PROMPTS_PER_USER = 30;
 export const assistantPromptMessages = new Map<string, AssistantPromptMessage>();
 export const assistantCancelHint = 'or use /cancel to cancel';
+
+export function clearCustomVisibilitySelectionsForUser(telegramId: number): boolean {
+  const prefix = `${telegramId}:`;
+  let cleared = false;
+  for (const key of customVisibilitySelections.keys()) {
+    if (key.startsWith(prefix)) {
+      customVisibilitySelections.delete(key);
+      cleared = true;
+    }
+  }
+  return cleared;
+}
 
 export function getAssistantPromptMessageKey(chatId: number, messageId: number): string {
   return `${chatId}:${messageId}`;

@@ -4,6 +4,7 @@ import { notifyUserOfAccessDecision } from '../../services/notifications';
 import { hasPermission } from '../../services/permissions';
 import logger from '../../logger';
 import { isAdminUser, getAdminKeyboard } from '../screens';
+import { prepareForNavigation } from '../screens/shared';
 
 export function registerAdminCallbacks(bot: Bot<Context>): void {
   bot.on('callback_query:data', async (ctx) => {
@@ -20,6 +21,7 @@ export function registerAdminCallbacks(bot: Bot<Context>): void {
       if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
         return ctx.reply('Invalid access request.');
       }
+      await prepareForNavigation(ctx, user.id);
 
       let updated;
       try {
@@ -62,6 +64,7 @@ export function registerAdminCallbacks(bot: Bot<Context>): void {
       if (!isAdminUser(user.id)) {
         return ctx.reply('❌ You do not have permission to use admin tools.');
       }
+      await prepareForNavigation(ctx, user.id);
       return ctx.editMessageText('🔧 *Admin Dashboard*\n\nSelect an action below:', {
         parse_mode: 'Markdown',
         reply_markup: getAdminKeyboard(user.id),

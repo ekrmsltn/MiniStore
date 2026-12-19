@@ -35,6 +35,7 @@ import { canAccessFolder, canAccessResource, canAccessResourceId } from '../../s
 import { index } from '../../telegram/index';
 import { textActionState } from '../state';
 import { promptForUpload } from '../uploads';
+import { prepareForNavigation } from '../screens/shared';
 import {
   folderIdFromToken,
   getAdminKeyboard,
@@ -101,6 +102,7 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
     }
 
     if (data === 'lib:noop') return;
+    await prepareForNavigation(ctx, user.id);
     if (data === 'lib:home') return showHome(ctx);
     if (data === 'lib:browse:root') return showBrowse(ctx, null);
     if (data.startsWith('lib:b:')) {

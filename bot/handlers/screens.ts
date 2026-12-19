@@ -8,7 +8,8 @@ import { getFolderBreadcrumb } from '../services/folders';
 import { hasPermission } from '../services/permissions';
 import { canAccessFolder, canAccessResource } from '../services/visibility';
 import { textActionState, type TextAction } from './state';
-import { addBackButton, isAdminUser, renderScreen } from './screens/shared';
+import { clearUploadState } from './uploads';
+import { addBackButton, isAdminUser, prepareForNavigation, renderScreen } from './screens/shared';
 
 type BrowseSort = 'name' | 'recent';
 
@@ -56,7 +57,8 @@ export function getHomeKeyboard(telegramId: number): InlineKeyboard {
 
 export async function showHome(ctx: Context): Promise<void> {
   const telegramId = ctx.from?.id;
-  if (!telegramId || !canAccessStore(telegramId)) {
+  if (!telegramId) return;
+  if (!canAccessStore(telegramId)) {
     await renderScreen(
       ctx,
       'Your MiniStore account is not active. Use /start to check access.',
@@ -364,6 +366,8 @@ export async function promptForText(
 ): Promise<void> {
   const telegramId = ctx.from?.id;
   if (!telegramId) return;
+  if (action.type === 'assistant-question') clearUploadState(telegramId);
+  else await prepareForNavigation(ctx, telegramId);
   textActionState.set(telegramId, action);
   await ctx.reply(message, {
     reply_markup: new InlineKeyboard().text('Cancel', 'lib:cancel'),
