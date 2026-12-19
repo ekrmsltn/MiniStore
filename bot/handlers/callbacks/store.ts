@@ -6,7 +6,7 @@ import {
   canAccessStore,
   promoteUser,
   demoteUser,
-  updateUserPermissions,
+  toggleUserPermission,
   suspendUser,
   blockUser,
   unblockUser,
@@ -773,10 +773,11 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
         !AVAILABLE_PERMISSIONS.includes(permission as (typeof AVAILABLE_PERMISSIONS)[number])
       )
         return;
-      const permissions = target.permissions.includes(permission)
-        ? target.permissions.filter((item) => item !== permission)
-        : [...target.permissions, permission];
-      await updateUserPermissions(targetId, permissions, user.id);
+      await toggleUserPermission(
+        targetId,
+        permission as (typeof AVAILABLE_PERMISSIONS)[number],
+        user.id,
+      );
       return showAdminPermissions(ctx, targetId);
     }
     if (data === 'lib:cancel') {

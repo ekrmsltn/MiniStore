@@ -10,14 +10,14 @@ Copy `.env.example` to `.env` at the repository root and set:
 | `API_ID`, `API_HASH`    | Telegram MTProto application credentials                        |
 | `TELEGRAM_USER_SESSION` | Authenticated owner session for reading private channel history |
 | `STORAGE_CHANNEL_ID`    | Private channel holding original media messages                 |
-| `DATABASE_URL`          | PostgreSQL URL; alternative to the discrete connection settings  |
-| `DATABASE_HOST`         | PostgreSQL server host                                           |
-| `DATABASE_PORT`         | Optional PostgreSQL port; defaults to `5433`                     |
-| `DATABASE_NAME`         | PostgreSQL database name                                         |
-| `DATABASE_USER`         | PostgreSQL login user                                            |
-| `DATABASE_PASSWORD`     | PostgreSQL password                                              |
+| `DATABASE_URL`          | PostgreSQL URL; alternative to the discrete connection settings |
+| `DATABASE_HOST`         | PostgreSQL server host                                          |
+| `DATABASE_PORT`         | Optional PostgreSQL port; defaults to `5433`                    |
+| `DATABASE_NAME`         | PostgreSQL database name                                        |
+| `DATABASE_USER`         | PostgreSQL login user                                           |
+| `DATABASE_PASSWORD`     | PostgreSQL password                                             |
 | `DATABASE_SSL`          | Whether to use TLS; defaults on in production                   |
-| `MANAGEMENT_CHANNEL_ID` | Required only for the one-time read-only import                  |
+| `MANAGEMENT_CHANNEL_ID` | Required only for the one-time read-only import                 |
 | `OWNER_ID`              | Numeric Telegram ID of the owner                                |
 | `WEBHOOK_URL`           | Public HTTPS webhook URL ending in `/telegram/webhook`          |
 | `WEBHOOK_SECRET`        | Random secret used to authenticate Telegram webhook requests    |
@@ -166,8 +166,10 @@ Active users see **🤖 Ask assistant** in the `/store` inline
 menu. Users can also ask with `/ask <question>` or start a prompted question
 with `/ask`; after an answer, plain text continues the conversation.
 `/cancel` stops the prompt or in-flight request, clears assistant context, and
-returns the user to the MiniStore home menu. Responses are based on the verified
-caller role. Only the configured owner or active, approved users/admins can
+returns the user to the MiniStore home menu when canceling an assistant flow.
+For other pending interactions, it clears the action and confirms cancellation;
+an upload already being saved is allowed to finish.
+Responses are based on the verified caller role. Only the configured owner or active, approved users/admins can
 access the assistant or store features; pending, rejected, suspended, blocked,
 or inactive accounts are denied. The owner receives owner-level guidance, admins only receive
 guidance for explicitly granted permissions, and users receive regular

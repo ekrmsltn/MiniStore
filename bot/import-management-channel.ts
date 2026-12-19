@@ -1,6 +1,7 @@
 import { loadConfig } from './config';
 import { closeDatabase, importEntities } from './database/postgres';
 import { getAllEntityRecords } from './telegram/management';
+import { disconnectMtprotoClient } from './telegram/mtproto';
 import logger from './logger';
 
 async function main(): Promise<void> {
@@ -31,6 +32,12 @@ main()
     process.exitCode = 1;
   })
   .finally(async () => {
+    try {
+      await disconnectMtprotoClient();
+    } catch (error) {
+      logger.error({ err: error, msg: 'Failed to close MTProto connection after import' });
+      process.exitCode = 1;
+    }
     try {
       await closeDatabase();
     } catch (error) {

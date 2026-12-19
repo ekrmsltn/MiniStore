@@ -22,6 +22,7 @@ import {
   canAccessResource,
   validateVisibilityAccounts,
 } from './visibility';
+import { withUploadAuthorization } from './users';
 
 const creatingFileIds = new Set<string>();
 const versioningResourceIds = new Set<string>();
@@ -111,7 +112,7 @@ export async function createResource(
         updatedAt: now,
       };
 
-      await index.saveEntity(resource);
+      await withUploadAuthorization(uploaderId, () => index.saveEntity(resource));
       await logAudit(uploaderId, 'resource.created', resource.id, {
         title: resource.title,
         fileName: resource.fileName,
@@ -605,8 +606,6 @@ export async function createResourceVersion(
           updatedAt: now,
         };
 
-        await index.saveEntity(previousVersion);
-
         const updated: ResourceEntity = {
           ...resource,
           fileName: file.fileName,
@@ -619,7 +618,10 @@ export async function createResourceVersion(
           updatedAt: now,
         };
 
-        await index.updateEntity(updated);
+        await withUploadAuthorization(actorId, async () => {
+          await index.saveEntity(previousVersion);
+          await index.updateEntity(updated);
+        });
         committed = true;
         await logAudit(actorId, 'resource.versioned', resource.id, {
           newVersion: updated.version,

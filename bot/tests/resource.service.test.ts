@@ -30,7 +30,16 @@ describe('Resource service', () => {
   beforeEach(() => {
     setupEnv();
     vi.resetModules();
-    users = [createMockUser(), createMockUser({ telegramId: 54321, id: 'user:54321' })];
+    users = [
+      createMockUser({ role: 'admin', permissions: ['upload_resources'] }),
+      createMockUser({
+        telegramId: 54321,
+        id: 'user:54321',
+        role: 'admin',
+        permissions: ['upload_resources'],
+      }),
+      createMockUser({ telegramId: 67890, id: 'user:67890' }),
+    ];
     index = {
       getFolder: vi.fn((id: string) =>
         id === 'folder:abc123' ? createMockFolder({ id }) : undefined,
@@ -75,6 +84,49 @@ describe('Resource service', () => {
       ),
     ).rejects.toThrow('Active folder folder:missing not found');
     expect(index.saveEntity).not.toHaveBeenCalled();
+  });
+
+  it('rejects resource creation when the actor lacks upload permission', async () => {
+    const { createResource } = await import('../services/resources');
+
+    await expect(
+      createResource(
+        'Document',
+        '',
+        [],
+        'application/pdf',
+        1024,
+        null,
+        1,
+        'telegram-file-id',
+        67890,
+      ),
+    ).rejects.toThrow('upload permission');
+
+    expect(index.saveEntity).not.toHaveBeenCalled();
+  });
+
+  it('rejects resource version creation when the actor lacks upload permission', async () => {
+    const resource = createMockResource();
+    index.getResource.mockReturnValue(resource);
+    const { createResourceVersion } = await import('../services/resources');
+
+    await expect(
+      createResourceVersion(
+        resource.id,
+        {
+          fileName: 'updated-document.pdf',
+          fileType: 'application/pdf',
+          fileSize: 2048,
+          storageMessageId: 99,
+          storageFileId: 'new-telegram-file-id',
+        },
+        67890,
+      ),
+    ).rejects.toThrow('upload permission');
+
+    expect(index.saveEntity).not.toHaveBeenCalled();
+    expect(index.updateEntity).not.toHaveBeenCalled();
   });
 
   it('prevents metadata edits to resources outside the actor visibility audience', async () => {
