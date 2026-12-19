@@ -18,6 +18,7 @@ import {
   getAllEntities as getDatabaseEntities,
   saveEntity as saveDatabaseEntity,
   updateEntity as updateDatabaseEntity,
+  updateEntities as updateDatabaseEntities,
   deleteEntity as deleteDatabaseEntity,
 } from '../database/postgres';
 import logger from '../logger';
@@ -287,6 +288,27 @@ class EntityIndex {
   }
 
   /**
+   * Persist and apply a group of entity updates atomically.
+   */
+  async updateEntities(entities: Entity[]): Promise<void> {
+    const uniqueEntities = [...new Map(entities.map((entity) => [entity.id, entity])).values()];
+    await this.withEntityLocks(
+      uniqueEntities.map((entity) => entity.id),
+      async () => {
+        for (const entity of uniqueEntities) {
+          if (!this.getWithMessageId(entity.id)) {
+            throw new Error(`Cannot update entity ${entity.id}: it does not exist`);
+          }
+        }
+        await updateDatabaseEntities(uniqueEntities);
+        for (const entity of uniqueEntities) {
+          this.set(entity);
+        }
+      },
+    );
+  }
+
+  /**
    * Delete an entity from PostgreSQL and the in-memory index.
    */
   async deleteEntity(id: string): Promise<void> {
@@ -313,6 +335,32 @@ class EntityIndex {
       release();
       if (this.entityLocks.get(id) === current) {
         this.entityLocks.delete(id);
+      }
+    }
+  }
+
+  private async withEntityLocks<T>(ids: string[], operation: () => Promise<T>): Promise<T> {
+    const locks = [...new Set(ids)].sort().map((id) => {
+      const previous = this.entityLocks.get(id);
+      let release!: () => void;
+      const current = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      this.entityLocks.set(id, current);
+      return { id, previous, current, release };
+    });
+
+    try {
+      for (const lock of locks) {
+        await lock.previous;
+      }
+      return await operation();
+    } finally {
+      for (const lock of locks) {
+        lock.release();
+        if (this.entityLocks.get(lock.id) === lock.current) {
+          this.entityLocks.delete(lock.id);
+        }
       }
     }
   }
@@ -372,13 +420,22 @@ export async function initializeIndex(): Promise<void> {
  */
 export function startConsistencyChecks(intervalMs = 3600 * 1000): () => void {
   let checking = false;
-  const interval = setInterval(async () => {
-    if (checking) return;
+  let updatesPaused = false;
+  let recoveryAttempt = 0;
+  let recoveryTimeout: ReturnType<typeof setTimeout> | undefined;
+
+  const check = async () => {
+    if (checking || recoveryTimeout !== undefined) return;
     checking = true;
     try {
       if (!index.isInitialized()) {
-        await pauseTelegramUpdates();
+        if (!updatesPaused) {
+          updatesPaused = true;
+          await pauseTelegramUpdates();
+        }
         await index.rebuild();
+        updatesPaused = false;
+        recoveryAttempt = 0;
         resumeTelegramUpdates();
         return;
       }
@@ -390,19 +447,39 @@ export function startConsistencyChecks(intervalMs = 3600 * 1000): () => void {
           extra: result.extra.length,
           msg: 'Rebuilding index due to channel/index discrepancies',
         });
-        await pauseTelegramUpdates();
+        if (!updatesPaused) {
+          updatesPaused = true;
+          await pauseTelegramUpdates();
+        }
         await index.rebuild();
+        updatesPaused = false;
+        recoveryAttempt = 0;
         resumeTelegramUpdates();
       }
     } catch (err) {
       logger.error({ err, msg: 'Consistency check failed' });
+      if (updatesPaused && recoveryTimeout === undefined) {
+        const delay = Math.min(5_000 * 2 ** recoveryAttempt, 60_000);
+        recoveryAttempt += 1;
+        recoveryTimeout = setTimeout(() => {
+          recoveryTimeout = undefined;
+          void check();
+        }, delay);
+      }
     } finally {
       checking = false;
     }
+  };
+
+  const interval = setInterval(async () => {
+    await check();
   }, intervalMs);
 
   if (typeof interval.unref === 'function') {
     interval.unref();
   }
-  return () => clearInterval(interval);
+  return () => {
+    clearInterval(interval);
+    if (recoveryTimeout !== undefined) clearTimeout(recoveryTimeout);
+  };
 }

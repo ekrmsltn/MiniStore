@@ -98,6 +98,28 @@ describe('PostgreSQL persistence', () => {
     expect(imported).toEqual(latest);
   });
 
+  it('updates multiple entities in one transaction and rolls back on a failed update', async () => {
+    const user = createMockUser();
+    const resource = createMockResource();
+    let updateCount = 0;
+    mocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('MAX(version)')) return { rows: [{ version: 1 }], rowCount: 1 };
+      if (sql.startsWith('INSERT INTO')) {
+        updateCount += 1;
+        if (updateCount === 2) throw new Error('temporary database failure');
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+    const { updateEntities } = await import('../database/postgres');
+
+    await expect(updateEntities([user, resource])).rejects.toThrow('temporary database failure');
+
+    expect(mocks.query.mock.calls.filter(([sql]) => sql === 'BEGIN')).toHaveLength(2);
+    expect(mocks.query.mock.calls.filter(([sql]) => sql === 'COMMIT')).toHaveLength(1);
+    expect(mocks.query.mock.calls.filter(([sql]) => sql === 'ROLLBACK')).toHaveLength(1);
+  });
+
   it('rolls back rather than overwriting pre-existing conflicting database data', async () => {
     const user = createMockUser();
     mocks.query.mockImplementation(async (sql: string) => {

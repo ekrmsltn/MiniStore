@@ -31,7 +31,7 @@ function isOwnerIdentityQuestion(question: string): boolean {
 }
 
 function isCallerIdentityQuestion(question: string): boolean {
-  return /\bwho\s+am\s+i\b|\bwhat(?:['’]s| is)\s+my\s+(?:name|username|handle|account)\b|\bwhat\s+do\s+you\s+know\s+about\s+me\b|\bwho\s+are\s+you\s+talking\s+to\b/i.test(
+  return /\bwho\s+am\s+i\b|\bwhat(?:['’]s| is| are)\s+my\s+(?:overall\s+)?(?:name|username|handle|account|role|status|permissions?)\b|\b(?:what|which)\s+(?:permissions?|role|status)\s+(?:do|does)\s+i\s+have\b|\bdo\s+i\s+have\b[^.!?\n]{0,40}\b(?:admin|owner|user|member|permissions?)\b|\b(?:am i|do i count as)\s+(?:an?\s+)?(?:admin|owner|user|member)\b|\bwhich\s+(?:role|status)\s+am\s+i\b|\bwhat\s+do\s+you\s+know\s+about\s+me\b|\bwho\s+are\s+you\s+talking\s+to\b/i.test(
     question,
   );
 }
@@ -73,6 +73,10 @@ function getLocalUserProfiles(telegramId: number): LocalUserProfile[] {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function escapeMarkdown(value: string): string {
+  return value.replace(/[\\`*_{}[\]()#+.!|>~-]/g, '\\$&');
 }
 
 export function replaceUserIdentities(
@@ -118,20 +122,42 @@ export function replaceUserIdentities(
   return redacted;
 }
 
+function getLatestTurnReferences(previousMessages: ConversationMessage[]): Set<string> {
+  let latestUserMessageIndex = -1;
+  for (let index = previousMessages.length - 1; index >= 0; index -= 1) {
+    if (previousMessages[index].role === 'user') {
+      latestUserMessageIndex = index;
+      break;
+    }
+  }
+  const latestTurn =
+    latestUserMessageIndex >= 0 ? previousMessages.slice(latestUserMessageIndex) : [];
+  return new Set(
+    latestTurn
+      .flatMap((message) => message.content.match(/\bUSER_[A-F0-9]{12}\b/g) ?? [])
+      .map((reference) => reference.toUpperCase()),
+  );
+}
+
+function isReferentialAccountQuestion(question: string): boolean {
+  return /\b(?:their|his|her|them|they|those|these|that|this|same|again|follow[- ]up|continue|previous|earlier)\b/i.test(
+    question,
+  );
+}
+
 export function getAssistantIdentityContext(
   telegramId: number,
   question: string,
   previousMessages: ConversationMessage[],
+  includeAccountDetails = true,
 ): AssistantIdentityContext {
   const profiles = getLocalUserProfiles(telegramId);
   const isOwner = String(telegramId) === String(config.ownerId);
   const callerProfile = profiles.find((profile) => profile.user.telegramId === telegramId);
   const ownerProfile = profiles.find((profile) => profile.user.telegramId === config.ownerId);
-  const previousReferences = new Set(
-    previousMessages
-      .flatMap((message) => message.content.match(/\bUSER_[A-F0-9]{12}\b/g) ?? [])
-      .map((reference) => reference.toUpperCase()),
-  );
+  const previousReferences = isReferentialAccountQuestion(question)
+    ? getLatestTurnReferences(previousMessages)
+    : new Set<string>();
   const mentionedProfiles = profiles.filter((profile) => {
     const values = [profile.displayName, profile.username, profile.username?.slice(1)].filter(
       (value): value is string => Boolean(value),
@@ -159,28 +185,23 @@ export function getAssistantIdentityContext(
   const isPublicOwnerIdentityQuestion =
     !isOwner && (isOwnerIdentityQuestion(question) || previousOwnerIdentityQuestion);
   let selectedProfiles: LocalUserProfile[] = [];
-  if (isOwner && userQuestion) {
+  if (includeAccountDetails && isOwner && userQuestion) {
     if (isCallerIdentityQuestion(question)) {
       selectedProfiles = callerProfile ? [callerProfile] : [];
     } else if (isOwnerIdentityQuestion(question)) {
       selectedProfiles = ownerProfile ? [ownerProfile] : [];
     } else if (mentionedProfiles.length > 0) {
       selectedProfiles = mentionedProfiles;
+    } else if (previousReferences.size > 0) {
+      selectedProfiles = profiles.filter((profile) => previousReferences.has(profile.reference));
     } else if (
       /\b(?:all|list|every|users?|admins?|accounts?|members?|people|permissions?)\b/i.test(question)
     ) {
       selectedProfiles = profiles;
     }
-    if (previousReferences.size > 0) {
-      selectedProfiles = profiles.filter(
-        (profile) =>
-          previousReferences.has(profile.reference) ||
-          selectedProfiles.some((selected) => selected.reference === profile.reference),
-      );
-    }
-  } else if (isCallerIdentityQuestion(question) && callerProfile) {
+  } else if (includeAccountDetails && isCallerIdentityQuestion(question) && callerProfile) {
     selectedProfiles = [callerProfile];
-  } else if (isPublicOwnerIdentityQuestion && ownerProfile) {
+  } else if (includeAccountDetails && isPublicOwnerIdentityQuestion && ownerProfile) {
     selectedProfiles = [ownerProfile];
   }
 
@@ -252,7 +273,7 @@ export function restoreUserIdentities(
         ? ` [@${profile.username.slice(1)}](https://t.me/${profile.username.slice(1)})`
         : '';
       return profile.displayName
-        ? `**${profile.displayName}**${username}`
+        ? `**${escapeMarkdown(profile.displayName)}**${username}`
         : username.trim() || 'an account';
     },
   );

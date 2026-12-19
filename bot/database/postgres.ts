@@ -275,6 +275,30 @@ export async function updateEntity(entity: Entity): Promise<void> {
   if (result.rowCount !== 1) throw new Error(`Entity ${entity.id} was not updated`);
 }
 
+export async function updateEntities(entities: Entity[]): Promise<void> {
+  if (entities.length === 0) return;
+  await initializeDatabase();
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    for (const entity of entities) {
+      const result = await persistEntity(entity, client);
+      if (result.rowCount !== 1) throw new Error(`Entity ${entity.id} was not updated`);
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch (rollbackError) {
+      throw new AggregateError([error, rollbackError], 'Entity updates and rollback both failed');
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function deleteEntity(entity: Entity): Promise<void> {
   await initializeDatabase();
   const tableByType = {

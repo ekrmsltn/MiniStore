@@ -262,7 +262,6 @@ export async function deleteFolder(folderId: string, actorId: number): Promise<F
 
   const deletedAt = new Date().toISOString();
   const deletionBatchId = crypto.randomBytes(12).toString('hex');
-  await softDeleteDescendants(folderId, deletedAt, deletionBatchId);
 
   const updated: FolderEntity = {
     ...folder,
@@ -272,7 +271,10 @@ export async function deleteFolder(folderId: string, actorId: number): Promise<F
     updatedAt: deletedAt,
   };
 
-  await index.updateEntity(updated);
+  await index.updateEntities([
+    ...collectSoftDeleteUpdates(folderId, deletedAt, deletionBatchId),
+    updated,
+  ]);
   await logAudit(actorId, 'folder.deleted', folder.id, {});
 
   logger.info({ folderId: folder.id, msg: 'Folder soft-deleted' });
@@ -420,14 +422,15 @@ function getDescendantFolderIds(folderId: string): string[] {
 }
 
 /**
- * Soft delete all descendants of a folder.
+ * Collect soft-delete updates for a folder and its descendants.
  */
-async function softDeleteDescendants(
+function collectSoftDeleteUpdates(
   folderId: string,
   deletedAt: string,
   deletionBatchId: string,
-): Promise<void> {
+): Array<FolderEntity | ResourceEntity> {
   const descendantIds = getDescendantFolderIds(folderId);
+  const updates: Array<FolderEntity | ResourceEntity> = [];
 
   // Soft delete child folders
   for (const id of descendantIds) {
@@ -440,7 +443,7 @@ async function softDeleteDescendants(
         deletionBatchId,
         updatedAt: deletedAt,
       };
-      await index.updateEntity(updated);
+      updates.push(updated);
     }
   }
 
@@ -461,8 +464,10 @@ async function softDeleteDescendants(
       deletionBatchId,
       updatedAt: deletedAt,
     };
-    await index.updateEntity(updated);
+    updates.push(updated);
   }
+
+  return updates;
 }
 
 /**

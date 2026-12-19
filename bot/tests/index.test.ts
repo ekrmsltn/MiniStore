@@ -22,6 +22,7 @@ describe('Entity Index', () => {
     getAllEntities: ReturnType<typeof vi.fn>;
     saveEntity: ReturnType<typeof vi.fn>;
     updateEntity: ReturnType<typeof vi.fn>;
+    updateEntities: ReturnType<typeof vi.fn>;
     deleteEntity: ReturnType<typeof vi.fn>;
   };
 
@@ -32,6 +33,7 @@ describe('Entity Index', () => {
       getAllEntities: vi.fn().mockResolvedValue([]),
       saveEntity: vi.fn().mockResolvedValue(undefined),
       updateEntity: vi.fn().mockResolvedValue(undefined),
+      updateEntities: vi.fn().mockResolvedValue(undefined),
       deleteEntity: vi.fn().mockResolvedValue(undefined),
     };
     vi.doMock('../database/postgres', () => database);
@@ -440,6 +442,36 @@ describe('Entity Index', () => {
       expect(database.updateEntity).toHaveBeenCalledWith({ ...user, firstName: 'Updated' });
     });
 
+    it('updates a group in the database before applying it to the index', async () => {
+      const idx = await getIndex();
+      const user = createMockUser();
+      const folder = createMockFolder();
+      const updatedUser = { ...user, firstName: 'Updated' };
+      const updatedFolder = { ...folder, name: 'Updated' };
+      idx.set(user);
+      idx.set(folder);
+
+      await idx.updateEntities([updatedUser, updatedFolder]);
+
+      expect(database.updateEntities).toHaveBeenCalledWith([updatedUser, updatedFolder]);
+      expect(idx.get(user.id)).toEqual(updatedUser);
+      expect(idx.get(folder.id)).toEqual(updatedFolder);
+    });
+
+    it('does not apply a group update to the index when persistence fails', async () => {
+      const idx = await getIndex();
+      const folder = createMockFolder();
+      const updatedFolder = { ...folder, name: 'Updated' };
+      idx.set(folder);
+      database.updateEntities.mockRejectedValue(new Error('temporary database failure'));
+
+      await expect(idx.updateEntities([updatedFolder])).rejects.toThrow(
+        'temporary database failure',
+      );
+
+      expect(idx.get(folder.id)).toEqual(folder);
+    });
+
     it('prevents concurrent saves from creating duplicate database records', async () => {
       const idx = await getIndex();
       const user = createMockUser();
@@ -504,22 +536,25 @@ describe('Entity Index', () => {
       stopChecks();
     });
 
-    it('keeps updates paused after a failed rebuild and resumes after recovery', async () => {
+    it('retries a failed rebuild promptly and resumes updates after recovery', async () => {
       vi.useFakeTimers();
       const idx = await getIndex();
       database.getAllEntities
         .mockRejectedValueOnce(new Error('temporary database failure'))
         .mockResolvedValueOnce([]);
       const { startConsistencyChecks } = await import('../telegram/index');
-      const stopChecks = startConsistencyChecks(1_000);
+      const stopChecks = startConsistencyChecks(60_000);
 
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(pauseTelegramUpdates).toHaveBeenCalledOnce();
       expect(resumeTelegramUpdates).not.toHaveBeenCalled();
       expect(idx.isInitialized()).toBe(false);
 
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(pauseTelegramUpdates).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(resumeTelegramUpdates).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pauseTelegramUpdates).toHaveBeenCalledOnce();
       expect(resumeTelegramUpdates).toHaveBeenCalledOnce();
       expect(idx.isInitialized()).toBe(true);
 

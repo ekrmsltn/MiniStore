@@ -84,14 +84,15 @@ usage.
 
 ## Resource search and delivery
 
-For a resource-related question, the bot reads the current active resource
+For an explicit catalog request or a clear follow-up to one, the bot reads the current active resource
 catalog that the current caller is authorized to access and ranks those
 records locally using terms from the question against titles, tags, filenames,
 descriptions, categories, file types, and folder paths. Matching is lexical;
-it is not vector search. Deleted resources and resources hidden by a folder
-or resource visibility rule are excluded, including from aggregate resource
+it is not vector search. Procedural questions about how to browse or search do
+not attach catalog records. Deleted resources and resources hidden by a folder
+or resource visibility rule are excluded, including from requested resource
 and download counts. Active folder counts are also limited to folders the
-caller can access. The catalog is refreshed for each question. At most
+caller can access. The catalog is refreshed for each catalog request. At most
 eight matches are sent to the model. Broad catalog questions use the eight
 most recently updated accessible records; use `/search` for the store's
 regular search flow.
@@ -133,11 +134,20 @@ MiniStore sends requests to the provider configured by the operator. Depending
 on the question and the caller's permissions, a request can contain:
 
 - The user's question and up to five recent question/answer pairs.
+- For an ambiguous request only, a separate intent-classification call gets
+  the identity-masked question, the most recent prior user question, and the
+  prior intent label. It receives no assistant answers, role, permission,
+  account, or catalog records and returns only a constrained intent, optional
+  resource search terms, and confidence. This extra provider call is part of
+  the same assistant request and does not use a second quota slot; the current
+  question may therefore be sent twice.
 - The caller's verified role and explicitly granted permissions.
-- Credential-free, role- and permission-scoped knowledge entries.
-- Permitted aggregate counts, such as active resources and folders. User and
-  pending-request counts are included only for callers with `manage_users`;
-  recent audit-event counts are included only for callers with
+- Credential-free, question-relevant knowledge entries selected after applying
+  the caller's role and permissions. Broad capability questions may include
+  broader guidance.
+- Aggregate metrics only when explicitly requested. Resource and folder counts
+  are limited to what the caller can access; user and pending-request counts
+  require `manage_users`, and recent audit-event counts require
   `view_audit_logs`.
 - For relevant questions, up to eight matching current resource records as
   described above.
@@ -152,6 +162,13 @@ activity, Telegram channel history, or source files. For owner-only account
 lookups, the prompt contains pseudonymous references and selected account
 facts, never actual profile identity values. Current assistant usage counts
 are not included in the prompt.
+
+Clear questions are routed locally. A low-confidence or malformed classifier
+result is treated as unclear, so the assistant receives no catalog, account,
+or aggregate context and is instructed to ask one brief clarification. The
+bot asks a fixed, concise clarification without making a second provider call.
+The classifier cannot grant access: MiniStore independently scopes all
+retrieved data using the caller's current account and permissions.
 
 Questions and the listed context leave the MiniStore process and are subject
 to the configured provider's data handling, retention, and privacy policies.
@@ -185,6 +202,8 @@ Only the configured owner can view the all-account AI usage overview.
   requests for users, 100 for admins, unlimited for the configured owner. The
   full quota resets when that window ends.
 - Provider request timeout: 30 seconds.
+- Maximum provider response body: 1 MiB; larger responses are rejected while
+  reading the response.
 - Provider completion limit: 800 tokens; the returned answer is limited to
   3,800 characters before Telegram formatting.
 

@@ -13,12 +13,20 @@ import {
   restoreUserIdentities,
 } from './assistant/identity';
 import type { AssistantContext, ConversationMessage } from './assistant/types';
+import {
+  assistantIntentPrompt,
+  getAssistantStatisticsFollowUpQuestion,
+  parseAssistantIntent,
+  routeAssistantIntentWithRules,
+  type AssistantIntent,
+} from './assistant/router';
 export { formatAssistantResponse, prepareAssistantReply } from './assistant/formatting';
 import { extractAnswer, getEndpoint, systemPrompt } from './assistant/provider';
 
 const config = loadConfig();
 const MAX_QUESTION_LENGTH = 1_500;
 const MAX_ANSWER_LENGTH = 3_800;
+const MAX_PROVIDER_RESPONSE_BYTES = 1_048_576;
 const REQUEST_TIMEOUT_MS = 30_000;
 const USER_COOLDOWN_MS = 10_000;
 const ASSISTANT_USAGE_WINDOW_MS = 24 * 60 * 60 * 1_000;
@@ -30,7 +38,8 @@ interface ConversationState {
   messages: ConversationMessage[];
   updatedAt: number;
   startIndex: number;
-  resourceAccessFingerprint?: string;
+  authorizationFingerprint?: string;
+  lastIntent?: AssistantIntent;
 }
 const conversations = new Map<number, ConversationState>();
 const inFlightRequests = new Map<number, AbortController>();
@@ -46,6 +55,112 @@ export class AssistantCancelledError extends Error {
     super('The assistant request was cancelled');
     this.name = 'AssistantCancelledError';
   }
+}
+
+async function requestProvider(
+  content: string,
+  prompt: string,
+  maxTokens: number,
+  controller: AbortController,
+): Promise<string> {
+  const isAnthropic = config.aiApiFormat === 'anthropic';
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    ...(isAnthropic
+      ? { 'x-api-key': config.apiKey!, 'anthropic-version': '2023-06-01' }
+      : { authorization: `Bearer ${config.apiKey}` }),
+  };
+  const body = isAnthropic
+    ? {
+        model: config.aiModel,
+        max_tokens: maxTokens,
+        system: prompt,
+        messages: [{ role: 'user', content }],
+      }
+    : {
+        model: config.aiModel,
+        max_tokens: maxTokens,
+        messages: [
+          { role: 'system', content: prompt },
+          { role: 'user', content },
+        ],
+      };
+
+  let response: Response;
+  try {
+    response = await fetch(getEndpoint(config.aiBaseUrl!, config.aiApiFormat), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+    });
+  } catch {
+    if (controller.signal.aborted) throw new AssistantCancelledError();
+    throw new AssistantProviderError(
+      'The AI service could not be reached. Please try again later.',
+    );
+  }
+
+  if (controller.signal.aborted) throw new AssistantCancelledError();
+  if (!response.ok) {
+    throw new AssistantProviderError(
+      `The AI service returned HTTP ${response.status}. Please try again later.`,
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = await readProviderPayload(response);
+  } catch (error) {
+    if (controller.signal.aborted) throw new AssistantCancelledError();
+    if (error instanceof AssistantProviderError) throw error;
+    throw new AssistantProviderError('The AI service returned an invalid response.');
+  }
+
+  const answer = extractAnswer(payload, config.aiApiFormat);
+  if (!answer) throw new AssistantProviderError('The AI service returned no answer.');
+  if (controller.signal.aborted) throw new AssistantCancelledError();
+  return answer;
+}
+
+async function readProviderPayload(response: Response): Promise<unknown> {
+  const contentLength = response.headers.get('content-length');
+  if (
+    contentLength !== null &&
+    /^\d+$/.test(contentLength.trim()) &&
+    Number(contentLength) > MAX_PROVIDER_RESPONSE_BYTES
+  ) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new AssistantProviderError('The AI service returned a response that was too large.');
+  }
+
+  if (!response.body) throw new Error('The provider response had no body');
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_PROVIDER_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new AssistantProviderError('The AI service returned a response that was too large.');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown;
 }
 
 export interface AssistantUsageStatus {
@@ -191,7 +306,237 @@ export function getAssistantUsageOverview(ownerId: number): AssistantUsageOvervi
   };
 }
 
-function getAssistantContext(telegramId: number): ResolvedAssistantContext {
+function asksAboutStatus(question: string, status: string, subjects: string): boolean {
+  const modifier = '(?:(?:currently|still|now)\\s+)?';
+  const linkingVerb = '(?:(?:are|is|were|was|have been)\\s+)?';
+  return new RegExp(
+    `\\b(?:${modifier}${status}(?:\\s+(?:currently|still|now))?\\s+${subjects}|${subjects}\\s+(?:(?:that|who)\\s+)?${linkingVerb}${modifier}${status})\\b`,
+    'i',
+  ).test(question);
+}
+
+function asksAboutSharedUserAdminStatus(question: string, status: string): boolean {
+  const modifier = '(?:(?:currently|still|now)\\s+)?';
+  const linkingVerb = '(?:(?:are|is|were|was|have been)\\s+)?';
+  const userTerms = '(?:users?|accounts?|members?)';
+  const adminTerms = '(?:admins?|administrators?)';
+  const sharedSubjects = `(?:${userTerms}\\s+and\\s+${adminTerms}|${adminTerms}\\s+and\\s+${userTerms})`;
+  return new RegExp(
+    `\\b(?:${modifier}${status}\\s+${sharedSubjects}|${sharedSubjects}\\s+(?:(?:that|who)\\s+)?${linkingVerb}${modifier}${status})\\b`,
+    'i',
+  ).test(question);
+}
+
+function hasResourceLabel(resource: ResourceEntity, label: 'guide' | 'manual'): boolean {
+  const labelPattern = new RegExp(`(?:^|[^a-z0-9])${label}s?(?=$|[^a-z0-9])`, 'i');
+  return [
+    resource.title,
+    resource.fileName ?? '',
+    resource.categoryId ?? '',
+    ...resource.tags,
+  ].some((value) => labelPattern.test(value));
+}
+
+function getAssistantActivity(
+  question: string,
+  permissions: string[],
+  activeResources: ResourceEntity[],
+  activeFolders: ReturnType<typeof index.getFolders>,
+  intent: AssistantIntent,
+): Record<string, number> {
+  if (intent !== 'statistics') return {};
+
+  const broadStatistics =
+    /\b(?:overall\s+(?:(?:store\s+)?(?:stats|statistics|activity|summary))|store\s+(?:stats|statistics|activity)|activity\s+summary)\b/i.test(
+      question,
+    );
+  const activity: Record<string, number> = {};
+  const asksAboutResources = /\b(?:resources?|files?|documents?|library|catalog)\b/i.test(question);
+  const asksAboutGuides = /\bguides?\b/i.test(question);
+  const asksAboutManuals = /\bmanuals?\b/i.test(question);
+  const asksAboutFolders = /\bfolders?\b/i.test(question);
+  const asksAboutDownloads = /\bdownloads?\b/i.test(question);
+  const userAccountTerms = '(?:users?|accounts?|members?)';
+  const adminTerms = '(?:admins?|administrators?)';
+  const userStatuses = ['active', 'inactive', 'pending', 'blocked', 'suspended'];
+  const hasUserStatus = userStatuses.some(
+    (status) =>
+      asksAboutStatus(question, status, userAccountTerms) ||
+      asksAboutSharedUserAdminStatus(question, status),
+  );
+  const hasAdminStatus = userStatuses.some(
+    (status) =>
+      asksAboutStatus(question, status, adminTerms) ||
+      asksAboutSharedUserAdminStatus(question, status),
+  );
+  const asksAboutPendingRequests =
+    /\b(?:(?:currently|still|now)\s+)?(?:pending|access)\s+requests?\b|\brequests?\s+(?:(?:are|is|were|was)\s+)?(?:(?:currently|still|now)\s+)?pending\b/i.test(
+      question,
+    );
+  const asksAboutUsers =
+    /\b(?:users?|accounts?|members?|admins?|administrators?)\b/i.test(question) ||
+    asksAboutPendingRequests;
+  const userTerms = '(?:users?|members?)';
+  const accountTerms = 'accounts?';
+  const asksAboutActiveUsers =
+    asksAboutStatus(question, 'active', userTerms) ||
+    asksAboutSharedUserAdminStatus(question, 'active');
+  const asksAboutActiveAccounts = asksAboutStatus(question, 'active', accountTerms);
+  const asksAboutInactiveAccounts = asksAboutStatus(question, 'inactive', accountTerms);
+  const asksAboutActiveAdmins =
+    asksAboutStatus(question, 'active', adminTerms) ||
+    asksAboutSharedUserAdminStatus(question, 'active');
+  const asksAboutInactiveAdmins =
+    asksAboutStatus(question, 'inactive', adminTerms) ||
+    asksAboutSharedUserAdminStatus(question, 'inactive');
+  const asksAboutTotalUsers =
+    new RegExp(`\\b${userAccountTerms}\\b`, 'i').test(question) && !hasUserStatus;
+  const asksAboutTotalAdmins =
+    new RegExp(`\\b${adminTerms}\\b`, 'i').test(question) && !hasAdminStatus;
+  const asksAboutInactiveUsers =
+    asksAboutStatus(question, 'inactive', userTerms) ||
+    asksAboutSharedUserAdminStatus(question, 'inactive');
+  const asksAboutPendingUsers = asksAboutStatus(question, 'pending', userAccountTerms);
+  const asksAboutBlockedUsers = asksAboutStatus(question, 'blocked', userAccountTerms);
+  const asksAboutSuspendedUsers = asksAboutStatus(question, 'suspended', userAccountTerms);
+  const asksAboutAudit = /\baudit\b/i.test(question);
+
+  if (broadStatistics || asksAboutResources) {
+    activity.activeResources = activeResources.length;
+  }
+  if (asksAboutGuides) {
+    activity.guides = activeResources.filter((resource) =>
+      hasResourceLabel(resource, 'guide'),
+    ).length;
+  }
+  if (asksAboutManuals) {
+    activity.manuals = activeResources.filter((resource) =>
+      hasResourceLabel(resource, 'manual'),
+    ).length;
+  }
+  if (broadStatistics || asksAboutFolders) activity.activeFolders = activeFolders.length;
+  if (broadStatistics || asksAboutDownloads) {
+    activity.totalDownloads = activeResources.reduce(
+      (total, resource) => total + resource.downloadCount,
+      0,
+    );
+  }
+  if (
+    (broadStatistics || asksAboutUsers) &&
+    (permissions.includes('all') || permissions.includes('manage_users'))
+  ) {
+    const users = index.getUsers().filter((entry) => entry.telegramId !== config.ownerId);
+    if (asksAboutTotalUsers) activity.totalUsers = users.length;
+    if (asksAboutActiveAccounts) {
+      activity.activeAccounts = users.filter((entry) => entry.status === 'active').length;
+    }
+    if (asksAboutInactiveAccounts) {
+      activity.inactiveAccounts = users.filter((entry) => entry.status === 'inactive').length;
+    }
+    if (asksAboutTotalAdmins) {
+      activity.totalAdmins = users.filter((entry) => entry.role === 'admin').length;
+    }
+    if (broadStatistics || asksAboutActiveUsers) {
+      activity.activeUsers = users.filter(
+        (entry) => entry.role === 'user' && entry.status === 'active',
+      ).length;
+    }
+    if (broadStatistics || asksAboutActiveAdmins) {
+      activity.activeAdmins = users.filter(
+        (entry) => entry.role === 'admin' && entry.status === 'active',
+      ).length;
+    }
+    if (asksAboutInactiveAdmins) {
+      activity.inactiveAdmins = users.filter(
+        (entry) => entry.role === 'admin' && entry.status === 'inactive',
+      ).length;
+    }
+    if (broadStatistics || asksAboutPendingRequests) {
+      activity.pendingRequests = users.filter((entry) => entry.role === 'pending').length;
+    }
+    if (asksAboutInactiveUsers) {
+      activity.inactiveUsers = users.filter(
+        (entry) => entry.role === 'user' && entry.status === 'inactive',
+      ).length;
+    }
+    if (asksAboutPendingUsers) {
+      activity.pendingUsers = users.filter((entry) => entry.role === 'pending').length;
+    }
+    if (asksAboutBlockedUsers) {
+      activity.blockedUsers = users.filter((entry) => entry.status === 'blocked').length;
+    }
+    if (asksAboutSuspendedUsers) {
+      activity.suspendedUsers = users.filter((entry) => entry.status === 'suspended').length;
+    }
+  }
+  if (
+    (broadStatistics || asksAboutAudit) &&
+    (permissions.includes('all') || permissions.includes('view_audit_logs'))
+  ) {
+    activity.auditEventsLast30Days = index
+      .getAudits()
+      .filter(
+        (entry) => Date.now() - Date.parse(entry.timestamp) <= 30 * 24 * 60 * 60 * 1000,
+      ).length;
+  }
+
+  return activity;
+}
+
+function getAssistantClarification(question: string, previousIntent?: AssistantIntent): string {
+  const asksForResourceSummary =
+    /\b(?:summary|summari[sz]e)\b/i.test(question) &&
+    (/\b(?:resources?|files?|documents?|guides?|manuals?|library|catalog)\b/i.test(question) ||
+      previousIntent === 'resource_lookup' ||
+      previousIntent === 'browse');
+  if (asksForResourceSummary) {
+    return 'I can’t read file contents to summarize them, but I can help you find or download the file.';
+  }
+
+  const asksForCount = /\b(?:how many|how much|count|number of|total)\b/i.test(question);
+  const asksForPendingAdminCount =
+    asksForCount &&
+    /\b(?:(?:currently|still|now)\s+)?pending\s+(?:admins?|administrators?)\b|\b(?:admins?|administrators?)\s+(?:(?:are|is|were|was)\s+)?(?:(?:currently|still|now)\s+)?pending\b/i.test(
+      question,
+    );
+  if (asksForPendingAdminCount) {
+    return 'Pending accounts have the pending role rather than the admin role, so MiniStore cannot provide a pending-admin count.';
+  }
+
+  const asksForUnavailableAdminStatusCount =
+    asksForCount &&
+    /\b(?:admins?|administrators?)\b/i.test(question) &&
+    /\b(?:blocked|suspended)\b/i.test(question);
+  if (asksForUnavailableAdminStatusCount) {
+    return 'I cannot determine from current account records whether blocked or suspended accounts were admins, so I cannot give an exact count.';
+  }
+
+  const asksForNegatedStatusCount =
+    asksForCount &&
+    /\b(?:users?|accounts?|members?|admins?|administrators?)\b/i.test(question) &&
+    /\b(?:not|no longer|aren't|isn't|wasn't|weren't|haven't|hasn't)(?:\s+been)?\s+(?:(?:currently|still|now)\s+)?(?:active|inactive|pending|blocked|suspended)\b/i.test(
+      question,
+    );
+  if (asksForNegatedStatusCount) {
+    return 'I can’t treat “not active” as one account status because MiniStore tracks inactive, blocked, suspended, and pending accounts separately. Which status do you mean?';
+  }
+
+  const asksForUnspecifiedRequestCount =
+    /\b(?:how many|how much|count|number of|total)\b[^.!?\n]{0,60}\brequests?\b/i.test(question) &&
+    !/\b(?:pending|access)\s+requests?\b/i.test(question);
+  if (asksForUnspecifiedRequestCount) {
+    return 'I can count pending access requests. Did you mean those, or another type of request?';
+  }
+
+  return 'I’m not sure what you mean. Are you asking how to use MiniStore, looking for a specific file, or asking about a count or account?';
+}
+
+function getAssistantContext(
+  telegramId: number,
+  question = '',
+  intent: AssistantIntent = 'unclear',
+  intentTarget: AssistantIntent = intent,
+): ResolvedAssistantContext {
   if (!canAccessStore(telegramId)) {
     cancelAssistantConversation(telegramId);
     throw new ForbiddenError('You need an active MiniStore account to use the assistant');
@@ -210,37 +555,31 @@ function getAssistantContext(telegramId: number): ResolvedAssistantContext {
   const activeFolders = index
     .getFolders()
     .filter((folder) => !folder.isDeleted && canAccessFolder(telegramId, folder.id));
-  const activity: Record<string, number> = {
-    activeResources: activeResources.length,
-    activeFolders: activeFolders.length,
-    totalDownloads: activeResources.reduce((total, resource) => total + resource.downloadCount, 0),
-  };
-
-  if (hasPermission(telegramId, 'manage_users')) {
-    const activeUsers = index.getUsers().filter((entry) => entry.status === 'active');
-    activity.activeUsers = activeUsers.length;
-    activity.pendingRequests = index.getUsers().filter((entry) => entry.role === 'pending').length;
-  }
-
-  if (hasPermission(telegramId, 'view_audit_logs')) {
-    const recentAudit = index
-      .getAudits()
-      .filter((entry) => Date.now() - Date.parse(entry.timestamp) <= 30 * 24 * 60 * 60 * 1000);
-    activity.auditEventsLast30Days = recentAudit.length;
-  }
+  const activity = getAssistantActivity(
+    question,
+    permissions,
+    activeResources,
+    activeFolders,
+    intentTarget,
+  );
 
   return {
     context: {
       role,
       permissions,
-      knowledge: getAssistantKnowledge(role, permissions),
+      intent,
+      intentTarget,
+      knowledge: [],
       activity,
     },
     activeResources,
   };
 }
 
-function getAssistantAccessFingerprint(telegramId: number): string {
+function getAssistantAccessFingerprint(
+  telegramId: number,
+  context: Pick<AssistantContext, 'role' | 'permissions'>,
+): string {
   const resources = index
     .getResources()
     .filter((resource) => !resource.isDeleted && canAccessResource(telegramId, resource))
@@ -251,7 +590,12 @@ function getAssistantAccessFingerprint(telegramId: number): string {
     .filter((folder) => !folder.isDeleted && canAccessFolder(telegramId, folder.id))
     .map((folder) => folder.id)
     .sort();
-  return JSON.stringify({ resources, folders });
+  return JSON.stringify({
+    role: context.role,
+    permissions: [...context.permissions].sort(),
+    resources,
+    folders,
+  });
 }
 
 function sanitizeAssistantAnswer(
@@ -420,15 +764,19 @@ export async function askAssistantWithResources(
     throw new ValidationError(`Ask a question of 1–${MAX_QUESTION_LENGTH} characters`);
   }
 
-  const { context, activeResources } = getAssistantContext(telegramId);
-  await reserveAssistantRequest(telegramId, context.role);
-  const resourceAccessFingerprint = getAssistantAccessFingerprint(telegramId);
+  const initialContext = getAssistantContext(telegramId).context;
+  await reserveAssistantRequest(telegramId, initialContext.role);
+  const initialResolvedContext = getAssistantContext(telegramId, question);
+  const authorizationFingerprint = getAssistantAccessFingerprint(
+    telegramId,
+    initialResolvedContext.context,
+  );
   let conversation = getConversationState(telegramId);
-  if (conversation.resourceAccessFingerprint !== resourceAccessFingerprint) {
+  if (conversation.authorizationFingerprint !== authorizationFingerprint) {
     conversations.delete(telegramId);
     conversation = { messages: [], updatedAt: Date.now(), startIndex: 0 };
   }
-  conversation.resourceAccessFingerprint = resourceAccessFingerprint;
+  conversation.authorizationFingerprint = authorizationFingerprint;
   if (options.conversationPrefixLength !== undefined) {
     const absolutePrefixLength = Math.max(
       0,
@@ -442,98 +790,118 @@ export async function askAssistantWithResources(
       messages: conversation.messages.slice(0, relativePrefixLength),
       updatedAt: Date.now(),
       startIndex: Math.min(absolutePrefixLength, conversation.startIndex),
-      resourceAccessFingerprint,
+      authorizationFingerprint,
+      lastIntent: undefined,
     };
     conversations.set(telegramId, conversation);
   }
-  const identityContext = getAssistantIdentityContext(
+  const preliminaryIdentityContext = getAssistantIdentityContext(
     telegramId,
     question,
     getConversation(telegramId),
+    false,
   );
-  const previousMessages = identityContext.previousMessages;
-  context.currentUsers = identityContext.context;
-  context.currentResources = getAssistantResourceContext(
-    question,
-    previousMessages,
-    activeResources,
-  );
+  const previousMessages = preliminaryIdentityContext.previousMessages;
   const controller = new AbortController();
   inFlightRequests.get(telegramId)?.abort();
   inFlightRequests.set(telegramId, controller);
 
-  const isAnthropic = config.aiApiFormat === 'anthropic';
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-    ...(isAnthropic
-      ? { 'x-api-key': config.apiKey, 'anthropic-version': '2023-06-01' }
-      : { authorization: `Bearer ${config.apiKey}` }),
-  };
-  const contextAndQuestion = [
-    'Verified caller role, permissions, credential-free MiniStore knowledge, and permitted aggregate facts (JSON):',
-    JSON.stringify(context),
-    'Recent conversation (JSON; use only for this conversation and follow the current verified role and permissions):',
-    JSON.stringify(previousMessages),
-    'User question:',
-    identityContext.question.trim(),
-  ].join('\n');
-  const body = isAnthropic
-    ? {
-        model: config.aiModel,
-        max_tokens: 800,
-        system: systemPrompt,
-        messages: [{ role: 'user', content: contextAndQuestion }],
-      }
-    : {
-        model: config.aiModel,
-        max_tokens: 800,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: contextAndQuestion },
-        ],
-      };
-
   try {
-    let response: Response;
-    try {
-      response = await fetch(getEndpoint(config.aiBaseUrl, config.aiApiFormat), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
-      });
-    } catch {
-      if (controller.signal.aborted) throw new AssistantCancelledError();
+    const routedIntent = routeAssistantIntentWithRules(
+      question,
+      previousMessages,
+      conversation.lastIntent,
+      initialResolvedContext.activeResources,
+    ) ??
+      parseAssistantIntent(
+        await requestProvider(
+          JSON.stringify({
+            question: preliminaryIdentityContext.question.replace(/\[PRIVATE_USER\]/g, 'a user'),
+            recentConversation: previousMessages
+              .filter((message) => message.role === 'user')
+              .slice(-1),
+            previousIntent: conversation.lastIntent ?? null,
+          }),
+          assistantIntentPrompt,
+          120,
+          controller,
+        ),
+      ) ?? { intent: 'unclear', searchTerms: [], confidence: 0 };
+    if (controller.signal.aborted) throw new AssistantCancelledError();
+
+    const refreshedContext = getAssistantContext(telegramId).context;
+    const currentAuthorizationFingerprint = getAssistantAccessFingerprint(
+      telegramId,
+      refreshedContext,
+    );
+    if (currentAuthorizationFingerprint !== authorizationFingerprint) {
       throw new AssistantProviderError(
-        'The AI service could not be reached. Please try again later.',
+        'Your role, permissions, or resource access changed while I was preparing this answer. Please ask again.',
       );
     }
 
-    if (controller.signal.aborted) throw new AssistantCancelledError();
-    if (!response.ok) {
-      throw new AssistantProviderError(
-        `The AI service returned HTTP ${response.status}. Please try again later.`,
-      );
-    }
+    const intentTarget =
+      routedIntent.intent === 'follow_up'
+        ? (conversation.lastIntent ?? 'unclear')
+        : routedIntent.intent;
+    const isResourceFollowUp =
+      routedIntent.intent === 'follow_up' &&
+      (intentTarget === 'resource_lookup' || intentTarget === 'browse');
+    const statisticsFollowUpQuestion =
+      routedIntent.intent === 'follow_up' && intentTarget === 'statistics'
+        ? getAssistantStatisticsFollowUpQuestion(
+            question,
+            previousMessages,
+            conversation.lastIntent,
+          )
+        : undefined;
+    const resolvedContext = getAssistantContext(
+      telegramId,
+      statisticsFollowUpQuestion ?? question,
+      routedIntent.intent,
+      intentTarget,
+    );
+    const identityContext =
+      intentTarget === 'account'
+        ? getAssistantIdentityContext(telegramId, question, getConversation(telegramId))
+        : preliminaryIdentityContext;
+    const context = resolvedContext.context;
+    const activeResources = resolvedContext.activeResources;
+    context.knowledge = getAssistantKnowledge(
+      context.role,
+      context.permissions,
+      question,
+      previousMessages,
+      intentTarget,
+    );
+    context.currentUsers = identityContext.context;
+    context.currentResources = getAssistantResourceContext(
+      question,
+      previousMessages,
+      activeResources,
+      intentTarget,
+      routedIntent.searchTerms,
+      isResourceFollowUp,
+    );
+    const contextAndQuestion = [
+      'Verified caller role, permissions, routed intent, credential-free MiniStore knowledge, and permitted aggregate facts (JSON):',
+      JSON.stringify(context),
+      'Recent conversation (JSON; use only for this conversation and follow the current verified role and permissions):',
+      JSON.stringify(previousMessages),
+      'User question:',
+      identityContext.question.trim(),
+    ].join('\n');
+    const answer =
+      routedIntent.intent === 'unclear'
+        ? getAssistantClarification(question, conversation.lastIntent)
+        : await requestProvider(contextAndQuestion, systemPrompt, 800, controller);
 
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch {
-      if (controller.signal.aborted) throw new AssistantCancelledError();
-      throw new AssistantProviderError('The AI service returned an invalid response.');
-    }
-
-    const answer = extractAnswer(payload, config.aiApiFormat);
-    if (!answer) throw new AssistantProviderError('The AI service returned no answer.');
     if (controller.signal.aborted) throw new AssistantCancelledError();
-    if (!canAccessStore(telegramId)) {
-      throw new ForbiddenError('You need an active MiniStore account to use the assistant');
-    }
-    const currentResourceAccessFingerprint = getAssistantAccessFingerprint(telegramId);
-    if (currentResourceAccessFingerprint !== resourceAccessFingerprint) {
+    const currentContext = getAssistantContext(telegramId).context;
+    const finalAuthorizationFingerprint = getAssistantAccessFingerprint(telegramId, currentContext);
+    if (finalAuthorizationFingerprint !== authorizationFingerprint) {
       throw new AssistantProviderError(
-        'Your resource access changed while I was preparing this answer. Please ask again.',
+        'Your role, permissions, or resource access changed while I was preparing this answer. Please ask again.',
       );
     }
 
@@ -560,7 +928,8 @@ export async function askAssistantWithResources(
       messages,
       updatedAt: Date.now(),
       startIndex: conversation.startIndex + unboundedMessages.length - messages.length,
-      resourceAccessFingerprint,
+      authorizationFingerprint,
+      lastIntent: intentTarget,
     });
     const limitedAnswer = reply.answer.slice(0, MAX_ANSWER_LENGTH);
     return {

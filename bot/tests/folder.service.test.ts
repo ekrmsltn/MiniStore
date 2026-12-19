@@ -19,6 +19,7 @@ describe('Folder service', () => {
     getUsers: ReturnType<typeof vi.fn>;
     getUserByTelegramId: ReturnType<typeof vi.fn>;
     updateEntity: ReturnType<typeof vi.fn>;
+    updateEntities: ReturnType<typeof vi.fn>;
     saveEntity: ReturnType<typeof vi.fn>;
     deleteEntity: ReturnType<typeof vi.fn>;
   };
@@ -46,6 +47,7 @@ describe('Folder service', () => {
       getUsers: vi.fn(() => users),
       getUserByTelegramId: vi.fn((id: number) => users.find((user) => user.telegramId === id)),
       updateEntity: vi.fn().mockResolvedValue(undefined),
+      updateEntities: vi.fn().mockResolvedValue(undefined),
       saveEntity: vi.fn().mockResolvedValue(1),
       deleteEntity: vi.fn().mockResolvedValue(undefined),
     };
@@ -66,7 +68,7 @@ describe('Folder service', () => {
 
     await deleteFolder('folder:root', 12345);
 
-    const deletedEntities = index.updateEntity.mock.calls.map(([entity]) => entity);
+    const deletedEntities = index.updateEntities.mock.calls[0][0];
     expect(deletedEntities.map((entity) => entity.id)).toEqual([
       'folder:child',
       'resource:file',
@@ -74,6 +76,19 @@ describe('Folder service', () => {
     ]);
     expect(new Set(deletedEntities.map((entity) => entity.deletedAt)).size).toBe(1);
     expect(deletedEntities.every((entity) => entity.isDeleted)).toBe(true);
+  });
+
+  it('does not partially soft-delete a folder tree when a descendant update fails', async () => {
+    index.updateEntities.mockRejectedValue(new Error('temporary database failure'));
+    const { deleteFolder } = await import('../services/folders');
+
+    await expect(deleteFolder('folder:root', 12345)).rejects.toThrow(
+      'temporary database failure',
+    );
+
+    expect(index.updateEntities).toHaveBeenCalledOnce();
+    expect(index.updateEntity).not.toHaveBeenCalled();
+    expect(folders.every((folder) => !folder.isDeleted)).toBe(true);
   });
 
   it('refuses a tree mutation when any contained resource is not accessible', async () => {
@@ -87,7 +102,7 @@ describe('Folder service', () => {
     await expect(deleteFolder('folder:root', 12345)).rejects.toThrow(
       'You cannot manage a folder tree containing files you cannot access',
     );
-    expect(index.updateEntity).not.toHaveBeenCalled();
+    expect(index.updateEntities).not.toHaveBeenCalled();
   });
 
   it('restores only the contents deleted with the folder tree', async () => {
@@ -141,7 +156,7 @@ describe('Folder service', () => {
     const { deleteFolder } = await import('../services/folders');
 
     const deletedRoot = await deleteFolder('folder:root', 12345);
-    const deletedEntities = index.updateEntity.mock.calls.map(([entity]) => entity);
+    const deletedEntities = index.updateEntities.mock.calls[0][0];
 
     expect(deletedRoot.deletionBatchId).toBeTruthy();
     expect(

@@ -37,6 +37,9 @@ export function formatAssistantResponse(answer: string): string {
     .replace(/```(?:[^\n`]*\n)?([\s\S]*?)```/g, (_match, code: string) =>
       protect(`<pre>${escapeHtml(code.replace(/\n$/, ''))}</pre>`),
     )
+    .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, (_match, character: string) =>
+      protect(escapeHtml(character)),
+    )
     .replace(/`([^`\n]+)`/g, (_match, code: string) => protect(`<code>${escapeHtml(code)}</code>`))
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_match, label: string, url: string) =>
       protect(`<a href="${escapeHtml(url)}">${escapeHtml(label)}</a>`),

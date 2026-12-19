@@ -41,12 +41,12 @@ bot/
 ├── telegram/
 │   ├── index.ts           In-memory entity index and consistency checks
 │   ├── management.ts      Read-only Management Channel importer
+│   ├── mtproto.ts         Authenticated history reader
+│   └── storage.ts         Media upload, download, and deletion
 ├── database/
 │   ├── postgres.ts        PostgreSQL persistence and import transaction
 │   └── schema.sql         PostgreSQL tables, constraints, and indexes
 ├── import-management-channel.ts  One-time Management Channel importer
-│   ├── mtproto.ts         Authenticated history reader
-│   └── storage.ts         Media upload, download, and deletion
 ├── webhook.ts             Authenticated Telegram webhook endpoint
 ├── scripts/               Developer utilities
 └── tests/                 Vitest unit and HTTP tests
@@ -110,8 +110,10 @@ for dependencies.
 After startup succeeds, the app starts the periodic consistency check and
 accepts updates through the webhook. Before a consistency-triggered rebuild,
 the app stops accepting new webhook updates, drains active updates, then
-rebuilds the index; a failed rebuild keeps updates paused until a later check
-succeeds. Webhook requests must include Telegram's secret-token header. The
+rebuilds the index; if rebuilding fails, updates remain paused while automatic
+retries start after five seconds and back off exponentially to a one-minute
+maximum. Updates resume only after recovery succeeds. Webhook requests must
+include Telegram's secret-token header. The
 configured webhook is deliberately left in place at
 shutdown so hosts that support waking on inbound requests can be reached by
 Telegram; the host and Telegram retry behavior can delay delivery. Temporary

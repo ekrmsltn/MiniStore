@@ -535,8 +535,9 @@ session from the configured environment.
 - Periodic consistency checks compare the index with PostgreSQL once per hour. A transient
   check failure is logged without discarding an otherwise usable in-memory index. Before rebuilding,
   MiniStore returns retryable `503` responses to new webhook requests and waits for active updates
-  to finish. A failed rebuild keeps updates paused and health unready; a later consistency check
-  retries the rebuild and resumes updates only after recovery succeeds.
+  to finish. If rebuilding fails, updates remain paused and health stays unready while automatic
+  retries start after five seconds, then back off exponentially to a one-minute maximum. Updates
+  resume only after recovery succeeds.
 - If an upload reaches the Storage Channel but its metadata cannot be saved, MiniStore attempts to remove the unlinked media and logs cleanup failures. Telegram/network timeouts can leave the outcome unknown; check the store before retrying.
 - Bot update failures are logged and the bot attempts to send a generic error reply. Failure to
   deliver that reply is logged separately. Individual command or callback operations may provide

@@ -52,6 +52,9 @@ describe('AI assistant service', () => {
   function getContextFromRequest(callIndex = 0): {
     role: string;
     permissions: string[];
+    intent: string;
+    intentTarget: string;
+    knowledge: string[];
     currentUsers?: {
       totalCount: number;
       truncated: boolean;
@@ -65,8 +68,6 @@ describe('AI assistant service', () => {
       }>;
     };
     currentResources?: {
-      activeCount: number;
-      matchCount: number;
       truncated: boolean;
       items: Array<Record<string, unknown>>;
     };
@@ -92,7 +93,22 @@ describe('AI assistant service', () => {
     });
     vi.resetModules();
     fetchMock.mockReset();
-    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      const response = await fetchMock(...args);
+      if (response.body !== undefined || !response.ok) return response;
+      const body = new ReadableStream({
+        start(controller) {
+          void response.json().then(
+            (payload: unknown) => {
+              controller.enqueue(new TextEncoder().encode(JSON.stringify(payload)));
+              controller.close();
+            },
+            () => controller.error(new Error('Invalid mocked provider response')),
+          );
+        },
+      });
+      return new Response(body, { status: response.status ?? 200 });
+    });
     activePermissions.clear();
     canAccess = true;
     assistantUsage = undefined;
@@ -224,7 +240,7 @@ describe('AI assistant service', () => {
     expect(reply.text).toContain('or use /cancel to cancel');
   });
 
-  it('sends only role-scoped facts and the question, never the API key, in model content', async () => {
+  it('sends only question-relevant role-scoped facts and never the API key', async () => {
     fetchMock.mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -246,19 +262,19 @@ describe('AI assistant service', () => {
     ).content;
     expect(body.model).toBe('provider-model');
     expect(modelContent).toContain('How do I browse?');
-    expect(modelContent).toContain('"activeResources":1');
-    expect(modelContent).toContain('"activeFolders":1');
-    expect(modelContent).toContain('"totalDownloads":3');
+    expect(modelContent).not.toContain('"activeResources"');
+    expect(modelContent).not.toContain('"activeFolders"');
+    expect(modelContent).not.toContain('"totalDownloads"');
     expect(modelContent).toContain('"role":"user"');
     expect(modelContent).toContain('"permissions":[]');
-    expect(modelContent).toContain('Command reference:');
+    expect(modelContent).not.toContain('Command reference:');
     expect(modelContent).not.toContain('/requests require manage_users');
     expect(modelContent).not.toContain('/admin');
     expect(modelContent).not.toContain('/upload');
     expect(modelContent).not.toContain('/users');
     expect(modelContent).not.toContain('owner has full access');
     expect(modelContent).toContain('Browse from /store using inline buttons');
-    expect(modelContent).toContain('assistant only explains MiniStore');
+    expect(modelContent).not.toContain('assistant only explains MiniStore');
     expect(modelContent).not.toContain('Only the owner can promote or demote administrators');
     expect(modelContent).not.toContain('With upload_resources');
     expect(modelContent).not.toContain('/admin command opens');
@@ -306,16 +322,773 @@ describe('AI assistant service', () => {
     ]);
     const { askAssistant } = await import('../services/assistant');
 
-    await askAssistant(user.telegramId, 'How do I find the document?');
+    await askAssistant(user.telegramId, 'Find the Test Document.');
 
     const context = getContextFromRequest();
-    expect(context.currentResources?.activeCount).toBe(1);
-    expect(context.activity?.activeFolders).toBe(1);
+    expect(context.activity).toEqual({});
     expect(context.currentResources?.items.map((item) => item.resourceId)).toEqual([
       'resource:visible',
     ]);
     expect(JSON.stringify(context)).not.toContain('resource:private');
     expect(JSON.stringify(context)).not.toContain('"totalDownloads":102');
+  });
+
+  it('does not attach catalog entries or aggregate counts to a search how-to question', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: 'Use /search with a title or tag.' } }],
+      }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    try {
+      const questions = [
+        'How do I search for a file?',
+        'How to find a file?',
+        'Is there a way to search the catalog?',
+      ];
+      for (const [index, question] of questions.entries()) {
+        if (index > 0) await vi.advanceTimersByTimeAsync(10_001);
+        await askAssistant(user.telegramId, question);
+
+        const context = getContextFromRequest(index);
+        expect(context.currentResources).toBeUndefined();
+        expect(context.activity).toEqual({});
+        expect(context.knowledge.join(' ')).toContain('Search results match active resources');
+        expect(context.knowledge.join(' ')).not.toContain('Python');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the constrained classifier only for ambiguous wording and retrieves its scoped result', async () => {
+    index.getResources.mockReturnValue([
+      createMockResource({
+        id: 'resource:board-guide',
+        folderId: 'folder:active',
+        title: 'Board Presentation Guide',
+      }),
+    ]);
+    fetchMock.mockImplementation(async (_url, options) => {
+      const request = JSON.parse(options.body) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      const systemMessage = request.messages.find((message) => message.role === 'system')?.content;
+      const content = systemMessage?.includes('Classify the current MiniStore')
+        ? '{"intent":"resource_lookup","searchTerms":["board","presentation"],"confidence":0.94}'
+        : 'The Board Presentation Guide is a match. [[MINISTORE_DOWNLOADS:resource:board-guide]]';
+      return { ok: true, json: async () => ({ choices: [{ message: { content } }] }) };
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(user.telegramId, 'Something for the board presentation');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const classifierRequest = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const classifierContent = classifierRequest.messages.find(
+      (message) => message.role === 'user',
+    )?.content;
+    expect(classifierContent).toEqual(
+      JSON.stringify({
+        question: 'Something for the board presentation',
+        recentConversation: [],
+        previousIntent: null,
+      }),
+    );
+
+    const context = getContextFromRequest(1);
+    expect(context.intent).toBe('resource_lookup');
+    expect(context.currentResources?.items.map((item) => item.resourceId)).toEqual([
+      'resource:board-guide',
+    ]);
+  });
+
+  it('uses the prior resource intent to resolve a natural follow-up', async () => {
+    vi.useFakeTimers();
+    index.getResources.mockReturnValue([
+      createMockResource({
+        id: 'resource:python-guide',
+        folderId: 'folder:active',
+        title: 'Python Guide',
+      }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [
+          {
+            message: {
+              content:
+                'The Python Guide should help. [[MINISTORE_DOWNLOADS:resource:python-guide]]',
+            },
+          },
+        ],
+      }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    try {
+      await askAssistant(user.telegramId, 'Find the Python guide.');
+      await vi.advanceTimersByTimeAsync(10_001);
+      await askAssistant(user.telegramId, 'Can you send that?');
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const context = getContextFromRequest(1);
+      expect(context.intent).toBe('follow_up');
+      expect(context.intentTarget).toBe('resource_lookup');
+      expect(context.currentResources?.items.map((item) => item.resourceId)).toEqual([
+        'resource:python-guide',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks a fixed clarification for low-confidence routing without attaching scoped data', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [
+          {
+            message: {
+              content: '{"intent":"unclear","searchTerms":[],"confidence":0.4}',
+            },
+          },
+        ],
+      }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await expect(
+      askAssistant(user.telegramId, 'Something for the board presentation'),
+    ).resolves.toBe(
+      'I’m not sure what you mean. Are you asking how to use MiniStore, looking for a specific file, or asking about a count or account?',
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const routingPayload = JSON.parse(
+      request.messages.find((message) => message.role === 'user')?.content ?? '{}',
+    );
+    expect(routingPayload).toEqual({
+      question: 'Something for the board presentation',
+      recentConversation: [],
+      previousIntent: null,
+    });
+  });
+
+  it('answers count-only owner questions without sending individual account profiles', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'There are two active users.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, 'How many users are there?');
+
+    const context = getContextFromRequest();
+    expect(context.intent).toBe('statistics');
+    expect(context.activity).toEqual({ totalUsers: 2 });
+    expect(context.currentUsers).toBeUndefined();
+  });
+
+  it.each(['How many active users are there?', 'How many users are active?'])(
+    'counts only regular non-owner accounts for "%s"',
+    async (question) => {
+      index.getUsers.mockReturnValue([
+        owner,
+        createMockUser({ telegramId: 222, role: 'user', status: 'active' }),
+        createMockUser({ telegramId: 333, role: 'admin', status: 'active' }),
+      ]);
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: 'There is one active user.' } }] }),
+      });
+      const { askAssistant } = await import('../services/assistant');
+
+      await askAssistant(owner.telegramId, question);
+
+      expect(getContextFromRequest().activity).toEqual({ activeUsers: 1 });
+    },
+  );
+
+  it('counts both regular users and admins for a shared active-status question', async () => {
+    index.getUsers.mockReturnValue([
+      owner,
+      createMockUser({ telegramId: 222, role: 'user', status: 'active' }),
+      createMockUser({ telegramId: 333, role: 'admin', status: 'active' }),
+      createMockUser({ telegramId: 444, role: 'user', status: 'inactive' }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'One user and one admin.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, 'How many users and admins are active?');
+
+    expect(getContextFromRequest().activity).toEqual({ activeUsers: 1, activeAdmins: 1 });
+  });
+
+  it.each([
+    'How many inactive users and admins are there?',
+    'How many users and admins are inactive?',
+    'How many admins and users are inactive?',
+  ])('counts both regular users and admins for shared inactive question "%s"', async (question) => {
+    index.getUsers.mockReturnValue([
+      owner,
+      createMockUser({ telegramId: 222, role: 'user', status: 'inactive' }),
+      createMockUser({ telegramId: 333, role: 'admin', status: 'inactive' }),
+      createMockUser({ telegramId: 444, role: 'user', status: 'active' }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'One user and one admin.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, question);
+
+    expect(getContextFromRequest().activity).toEqual({ inactiveUsers: 1, inactiveAdmins: 1 });
+  });
+
+  it('counts all active non-owner accounts for an active-account question', async () => {
+    index.getUsers.mockReturnValue([
+      owner,
+      createMockUser({ telegramId: 222, role: 'user', status: 'active' }),
+      createMockUser({ telegramId: 333, role: 'admin', status: 'active' }),
+      createMockUser({ telegramId: 444, role: 'user', status: 'inactive' }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'There are two active accounts.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, 'How many active accounts?');
+
+    expect(getContextFromRequest().activity).toEqual({ activeAccounts: 2 });
+  });
+
+  it('counts inactive non-owner accounts across user and admin roles', async () => {
+    index.getUsers.mockReturnValue([
+      owner,
+      createMockUser({ telegramId: 222, role: 'user', status: 'inactive' }),
+      createMockUser({ telegramId: 333, role: 'admin', status: 'inactive' }),
+      createMockUser({ telegramId: 444, role: 'user', status: 'active' }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: 'There are two inactive accounts.' } }],
+      }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, 'How many inactive accounts?');
+
+    expect(getContextFromRequest().activity).toEqual({ inactiveAccounts: 2 });
+  });
+
+  it('recomputes a statistic across chained short group follow-ups', async () => {
+    vi.useFakeTimers();
+    index.getResources.mockReturnValue([
+      createMockResource({
+        id: 'resource:active-users-guide',
+        title: 'Active Users Guide',
+        folderId: null,
+      }),
+    ]);
+    index.getUsers.mockReturnValue([
+      owner,
+      createMockUser({ telegramId: 222, role: 'user', status: 'active' }),
+      createMockUser({ telegramId: 333, role: 'admin', status: 'active' }),
+      createMockUser({ telegramId: 444, role: 'admin', status: 'inactive' }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'There is one active account.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    try {
+      await askAssistant(owner.telegramId, 'How many active users are there?');
+      await vi.advanceTimersByTimeAsync(10_001);
+      await askAssistant(owner.telegramId, 'What about admins?');
+      await vi.advanceTimersByTimeAsync(10_001);
+      await askAssistant(owner.telegramId, 'What about users?');
+
+      const context = getContextFromRequest(1);
+      expect(context.intent).toBe('follow_up');
+      expect(context.intentTarget).toBe('statistics');
+      expect(context.activity).toEqual({ activeAdmins: 1 });
+      expect(context.currentResources).toBeUndefined();
+      expect(getContextFromRequest(2).activity).toEqual({ activeUsers: 1 });
+      expect(getContextFromRequest(2).currentResources).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['inactive', 'inactiveUsers', 'How many inactive users are there?'],
+    ['inactive', 'inactiveUsers', 'How many users are inactive?'],
+    ['pending', 'pendingUsers', 'How many pending users are there?'],
+    ['pending', 'pendingUsers', 'How many users are pending?'],
+  ] as const)('provides only the requested %s-user aggregate', async (status, metric, question) => {
+    index.getUsers.mockReturnValue([
+      owner,
+      createMockUser({ telegramId: 222, role: 'user', status: 'active' }),
+      createMockUser({ telegramId: 333, role: 'admin', status: 'active' }),
+      createMockUser({ telegramId: 444, role: 'user', status: 'inactive' }),
+      createMockUser({ telegramId: 555, role: 'pending', status: 'inactive' }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: `There is one ${status} user.` } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, question);
+
+    expect(getContextFromRequest().activity).toEqual({ [metric]: 1 });
+  });
+
+  it('routes a broad activity summary to statistics and supplies store aggregates', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'Here is the activity summary.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, 'activity summary');
+
+    const context = getContextFromRequest();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(context.intent).toBe('statistics');
+    expect(context.activity).toMatchObject({
+      activeResources: 1,
+      activeFolders: 1,
+      totalDownloads: 3,
+    });
+  });
+
+  it('does not attach broad statistics to an overall permissions question', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'You have all permissions.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, 'What are my overall permissions?');
+
+    const context = getContextFromRequest();
+    expect(context.intent).toBe('account');
+    expect(context.activity).toEqual({});
+  });
+
+  it.each([
+    ['blocked', 'blockedUsers', 'How many blocked users are there?'],
+    ['blocked', 'blockedUsers', 'How many users are blocked?'],
+    ['suspended', 'suspendedUsers', 'How many suspended users are there?'],
+    ['suspended', 'suspendedUsers', 'How many users are suspended?'],
+  ] as const)('provides only the requested %s-user aggregate', async (status, metric, question) => {
+    index.getUsers.mockReturnValue([
+      owner,
+      createMockUser({ telegramId: 222, role: 'user', status }),
+      createMockUser({ telegramId: 333, role: 'user', status: 'active' }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: `There is one ${status} user.` } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, question);
+
+    expect(getContextFromRequest().activity).toEqual({ [metric]: 1 });
+    expect(getContextFromRequest().currentUsers).toBeUndefined();
+  });
+
+  it('asks which request type is meant instead of assuming pending access requests', async () => {
+    const { askAssistant } = await import('../services/assistant');
+
+    await expect(askAssistant(owner.telegramId, 'How many requests?')).resolves.toBe(
+      'I can count pending access requests. Did you mean those, or another type of request?',
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['How many requests are pending?', 'How many requests are currently pending?'])(
+    'counts pending requests for "%s"',
+    async (question) => {
+      index.getUsers.mockReturnValue([
+        owner,
+        createMockUser({ telegramId: 222, role: 'pending', status: 'inactive' }),
+        createMockUser({ telegramId: 333, role: 'user', status: 'active' }),
+      ]);
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: 'There is one pending request.' } }],
+        }),
+      });
+      const { askAssistant } = await import('../services/assistant');
+
+      await askAssistant(owner.telegramId, question);
+
+      expect(getContextFromRequest().activity).toEqual({ pendingRequests: 1 });
+    },
+  );
+
+  it('counts active admins when asked for their active count', async () => {
+    index.getUsers.mockReturnValue([
+      owner,
+      createMockUser({ telegramId: 222, role: 'admin', status: 'active' }),
+      createMockUser({ telegramId: 333, role: 'admin', status: 'inactive' }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'There is one active admin.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, 'How many active admins are there?');
+
+    expect(getContextFromRequest().activity).toEqual({ activeAdmins: 1 });
+  });
+
+  it.each([
+    ['How many users are currently active?', 'activeUsers'],
+    ['How many users are still inactive?', 'inactiveUsers'],
+  ] as const)('recognizes status modifiers in "%s"', async (question, metric) => {
+    index.getUsers.mockReturnValue([
+      owner,
+      createMockUser({ telegramId: 222, role: 'user', status: 'active' }),
+      createMockUser({ telegramId: 333, role: 'user', status: 'inactive' }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'One account matches.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, question);
+
+    expect(getContextFromRequest().activity).toEqual({ [metric]: 1 });
+  });
+
+  it('counts inactive admins separately from regular users', async () => {
+    index.getUsers.mockReturnValue([
+      owner,
+      createMockUser({ telegramId: 222, role: 'admin', status: 'inactive' }),
+      createMockUser({ telegramId: 333, role: 'admin', status: 'active' }),
+      createMockUser({ telegramId: 444, role: 'user', status: 'inactive' }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'One inactive admin.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, 'How many admins are currently inactive?');
+
+    expect(getContextFromRequest().activity).toEqual({ inactiveAdmins: 1 });
+  });
+
+  it.each(['blocked', 'suspended'])(
+    'explains that prior admin roles are unavailable for %s accounts',
+    async (status) => {
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: 'There are zero.' } }] }),
+      });
+      const { askAssistant } = await import('../services/assistant');
+
+      await expect(
+        askAssistant(owner.telegramId, `How many admins are currently ${status}?`),
+      ).resolves.toBe(
+        'I cannot determine from current account records whether blocked or suspended accounts were admins, so I cannot give an exact count.',
+      );
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'How many users are not active?',
+    'How many users are no longer active?',
+    'How many admins are not active?',
+    "How many users aren't active?",
+    'How many users have not been active?',
+  ])('clarifies negated status count "%s" instead of returning a total', async (question) => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'There are two.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await expect(askAssistant(owner.telegramId, question)).resolves.toBe(
+      'I can’t treat “not active” as one account status because MiniStore tracks inactive, blocked, suspended, and pending accounts separately. Which status do you mean?',
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'How many pending admins?',
+    'How many admins are pending?',
+    'How many admins are still pending?',
+  ])('explains that pending accounts are not admins for "%s"', async (question) => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'There are two.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await expect(askAssistant(owner.telegramId, question)).resolves.toBe(
+      'Pending accounts have the pending role rather than the admin role, so MiniStore cannot provide a pending-admin count.',
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('answers procedural find questions without attaching catalog resources', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'Use the search feature.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(user.telegramId, 'How do I find files about Python?');
+
+    const context = getContextFromRequest();
+    expect(context.intent).toBe('help');
+    expect(context.currentResources).toBeUndefined();
+  });
+
+  it('does not select quota or visibility guidance from incidental words', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'The assistant cannot see it.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    try {
+      await askAssistant(user.telegramId, 'How do I reset folder visibility?');
+      const visibilityKnowledge = getContextFromRequest().knowledge.join(' ');
+      expect(visibilityKnowledge).toContain(
+        'Files and folders can be Public, Private, or Customize',
+      );
+      expect(visibilityKnowledge).not.toContain('assistant requests per fixed 24-hour window');
+
+      await vi.advanceTimersByTimeAsync(10_001);
+      await askAssistant(user.telegramId, 'Does the assistant see private channel history?');
+      const assistantKnowledge = getContextFromRequest(1).knowledge.join(' ');
+      expect(assistantKnowledge).toContain('cannot perform actions, inspect live logs or health');
+      expect(assistantKnowledge).not.toContain(
+        'Files and folders can be Public, Private, or Customize',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('filters admin and owner knowledge by the question while preserving role and permission gates', async () => {
+    const admin = createMockUser({
+      id: `user:${user.telegramId}`,
+      telegramId: user.telegramId,
+      role: 'admin',
+      permissions: ['upload_resources', 'manage_users'],
+    });
+    index.getUserByTelegramId.mockImplementation((telegramId) =>
+      telegramId === owner.telegramId ? owner : admin,
+    );
+    activePermissions.add('upload_resources');
+    activePermissions.add('manage_users');
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'Use /upload.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(admin.telegramId, 'How do I upload a file?');
+
+    const adminContext = getContextFromRequest();
+    expect(adminContext.role).toBe('admin');
+    expect(adminContext.permissions).toEqual(['upload_resources', 'manage_users']);
+    expect(adminContext.knowledge.join(' ')).toContain('With upload_resources');
+    expect(adminContext.knowledge.join(' ')).not.toContain('/users lists users');
+    expect(adminContext.knowledge.join(' ')).not.toContain('Docker operations');
+    expect(adminContext.activity).toEqual({});
+
+    await askAssistant(owner.telegramId, 'How do I deploy the Docker container?');
+
+    const ownerContext = getContextFromRequest(1);
+    expect(ownerContext.role).toBe('owner');
+    expect(ownerContext.knowledge.join(' ')).toContain('For Docker operations');
+    expect(ownerContext.knowledge.join(' ')).not.toContain('With upload_resources');
+    expect(ownerContext.knowledge.join(' ')).not.toContain('With delete_resources');
+    expect(ownerContext.activity).toEqual({});
+  });
+
+  it('includes only the aggregate metric requested and respects admin permissions', async () => {
+    vi.useFakeTimers();
+    const admin = createMockUser({
+      id: `user:${user.telegramId}`,
+      telegramId: user.telegramId,
+      role: 'admin',
+      permissions: ['manage_users'],
+    });
+    index.getUserByTelegramId.mockImplementation((telegramId) =>
+      telegramId === owner.telegramId ? owner : admin,
+    );
+    activePermissions.add('manage_users');
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'There are no pending requests.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    try {
+      await askAssistant(admin.telegramId, 'How many pending access requests are there?');
+
+      expect(getContextFromRequest().activity).toEqual({ pendingRequests: 0 });
+
+      await vi.advanceTimersByTimeAsync(10_001);
+      activePermissions.clear();
+      index.getUserByTelegramId.mockReturnValue(user);
+      await askAssistant(user.telegramId, 'How many files are there?');
+
+      expect(getContextFromRequest(1).activity).toEqual({ activeResources: 1 });
+      expect(getContextFromRequest(1).currentResources).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['How many guides are available?', 'guides'],
+    ['What is the number of manuals?', 'manuals'],
+  ] as const)(
+    'provides the identified aggregate for catalog count question "%s" (%s)',
+    async (question, metric) => {
+      index.getResources.mockReturnValue([
+        createMockResource({
+          id: 'resource:visible-guide',
+          title: 'Visible Guide',
+          folderId: null,
+        }),
+        createMockResource({
+          id: 'resource:visible-manual',
+          title: 'Operations Handbook',
+          tags: ['manual'],
+          folderId: null,
+        }),
+        createMockResource({
+          id: 'resource:ordinary-document',
+          title: 'Python Notes',
+          folderId: null,
+        }),
+        createMockResource({
+          id: 'resource:deleted-guide',
+          title: 'Deleted Guide',
+          isDeleted: true,
+          folderId: null,
+        }),
+      ]);
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: 'There is one available guide.' } }],
+        }),
+      });
+      const { askAssistant } = await import('../services/assistant');
+
+      await askAssistant(user.telegramId, question);
+
+      const context = getContextFromRequest();
+      expect(context.intent).toBe('statistics');
+      expect(context.activity).toEqual({ [metric]: 1 });
+      expect(context.currentResources).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['How many guides are available?', 'guides', { fileName: 'user_guide.pdf' }],
+    ['How many manuals are available?', 'manuals', { tags: ['quick_manual'] }],
+  ] as const)(
+    'recognizes underscore-separated %s labels',
+    async (question, metric, resourceDetails) => {
+      index.getResources.mockReturnValue([
+        createMockResource({ id: 'resource:labeled', folderId: null, ...resourceDetails }),
+        createMockResource({
+          id: 'resource:unlabeled',
+          title: 'Ordinary Document',
+          fileName: 'notes.pdf',
+          tags: [],
+          folderId: null,
+        }),
+      ]);
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: 'One item.' } }] }),
+      });
+      const { askAssistant } = await import('../services/assistant');
+
+      await askAssistant(owner.telegramId, question);
+
+      expect(getContextFromRequest().activity).toEqual({ [metric]: 1 });
+    },
+  );
+
+  it('does not ask the provider to summarize file contents it cannot access', async () => {
+    index.getResources.mockReturnValue([
+      createMockResource({
+        id: 'resource:python-guide',
+        title: 'Python Guide',
+        folderId: null,
+      }),
+    ]);
+    const { askAssistant } = await import('../services/assistant');
+
+    await expect(askAssistant(user.telegramId, 'Summarize the Python Guide')).resolves.toBe(
+      'I can’t read file contents to summarize them, but I can help you find or download the file.',
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not carry catalog context into an unrelated follow-up question', async () => {
+    vi.useFakeTimers();
+    index.getResources.mockReturnValue([
+      createMockResource({ id: 'resource:python-guide', title: 'Python Guide', folderId: null }),
+    ]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'Here is the guide.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    try {
+      await askAssistant(user.telegramId, 'Find the Python guide.');
+      await vi.advanceTimersByTimeAsync(10_001);
+      await askAssistant(user.telegramId, 'How do I check my assistant quota?');
+
+      expect(getContextFromRequest(0).currentResources?.items).toHaveLength(1);
+      expect(getContextFromRequest(1).currentResources).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refreshes AI resource context and history when a parent folder visibility changes', async () => {
@@ -346,12 +1119,100 @@ describe('AI assistant service', () => {
         'Recent conversation (JSON; use only for this conversation and follow the current verified role and permissions):\n[]',
       );
       expect(userPrompt).not.toContain('I found a file.');
-      expect(secondContext.currentResources?.activeCount).toBe(0);
-      expect(secondContext.activity?.activeFolders).toBe(0);
+      expect(secondContext.currentResources?.items).toEqual([]);
+      expect(secondContext.activity).toEqual({});
       expect(JSON.stringify(secondContext)).not.toContain('resource:visible');
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('clears conversation history when permissions or role change between turns', async () => {
+    vi.useFakeTimers();
+    try {
+      const admin = createMockUser({
+        id: `user:${user.telegramId}`,
+        telegramId: user.telegramId,
+        role: 'admin',
+        permissions: ['manage_users'],
+      });
+      index.getUserByTelegramId.mockReturnValue(admin);
+      activePermissions.add('manage_users');
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: 'Privileged guidance from an earlier turn.' } }],
+        }),
+      });
+      const { askAssistant } = await import('../services/assistant');
+
+      await askAssistant(user.telegramId, 'How do I manage users?');
+      await vi.advanceTimersByTimeAsync(10_001);
+      activePermissions.delete('manage_users');
+      await askAssistant(user.telegramId, 'What else should I know?');
+
+      const secondPrompt = JSON.parse(fetchMock.mock.calls[1][1].body).messages.find(
+        (message: { role: string }) => message.role === 'user',
+      ).content as string;
+      expect(getContextFromRequest(1)).toMatchObject({ role: 'admin', permissions: [] });
+      expect(secondPrompt).toContain(
+        'Recent conversation (JSON; use only for this conversation and follow the current verified role and permissions):\n[]',
+      );
+      expect(secondPrompt).not.toContain('Privileged guidance from an earlier turn.');
+
+      await vi.advanceTimersByTimeAsync(10_001);
+      index.getUserByTelegramId.mockReturnValue(user);
+      await askAssistant(user.telegramId, 'What can I do now?');
+
+      const thirdPrompt = JSON.parse(fetchMock.mock.calls[2][1].body).messages.find(
+        (message: { role: string }) => message.role === 'user',
+      ).content as string;
+      expect(getContextFromRequest(2)).toMatchObject({ role: 'user', permissions: [] });
+      expect(thirdPrompt).toContain(
+        'Recent conversation (JSON; use only for this conversation and follow the current verified role and permissions):\n[]',
+      );
+      expect(thirdPrompt).not.toContain('Privileged guidance from an earlier turn.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects a provider answer when permissions change while the request is in flight', async () => {
+    const admin = createMockUser({
+      id: `user:${user.telegramId}`,
+      telegramId: user.telegramId,
+      role: 'admin',
+      permissions: ['manage_users'],
+    });
+    index.getUserByTelegramId.mockReturnValue(admin);
+    activePermissions.add('manage_users');
+
+    let notifyStarted!: () => void;
+    const providerStarted = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    let resolveResponse!: (value: { ok: true; json: () => Promise<unknown> }) => void;
+    const pendingResponse = new Promise<{ ok: true; json: () => Promise<unknown> }>((resolve) => {
+      resolveResponse = resolve;
+    });
+    fetchMock.mockImplementation(async () => {
+      notifyStarted();
+      return pendingResponse;
+    });
+    const { askAssistant, getAssistantConversationLength } = await import('../services/assistant');
+
+    const request = askAssistant(user.telegramId, 'How do I manage users?');
+    await providerStarted;
+    activePermissions.delete('manage_users');
+    resolveResponse({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'Stale privileged answer.' } }] }),
+    });
+
+    await expect(request).rejects.toThrow(
+      'Your role, permissions, or resource access changed while I was preparing this answer',
+    );
+    expect(getAssistantConversationLength(user.telegramId)).toBe(0);
   });
 
   it('resolves owner identity locally without sending profile details to the provider', async () => {
@@ -502,6 +1363,55 @@ describe('AI assistant service', () => {
     expect(JSON.stringify(followUpRequest)).not.toContain('ministore_owner');
     expect(JSON.stringify(followUpRequest)).not.toContain('"telegramId":222');
     expect(JSON.stringify(followUpRequest)).not.toContain('"telegramId":1');
+  });
+
+  it('does not include other previously discussed profiles in a focused owner account question', async () => {
+    const alice = createMockUser({
+      id: 'user:222',
+      telegramId: 222,
+      username: 'alice_example',
+      firstName: 'Alice',
+      lastName: 'Example',
+      role: 'admin',
+      permissions: ['manage_users'],
+    });
+    const bob = createMockUser({
+      id: 'user:333',
+      telegramId: 333,
+      username: 'bob_example',
+      firstName: 'Bob',
+      lastName: 'Example',
+      role: 'user',
+    });
+    index.getUsers.mockReturnValue([alice, bob, owner]);
+    fetchMock.mockImplementation(async (_url, options) => {
+      const request = JSON.parse(options.body);
+      const prompt = request.messages.find((message: { role: string }) => message.role === 'user')
+        .content as string;
+      const contextStart = prompt.indexOf('\n') + 1;
+      const contextEnd = prompt.indexOf('\nRecent conversation');
+      const context = JSON.parse(prompt.slice(contextStart, contextEnd));
+      const references = (context.currentUsers?.items ?? []).map(
+        (profile: { reference: string }) => `[[MINISTORE_USER:${profile.reference}]]`,
+      );
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: references.join(' ') || 'Done.' } }],
+        }),
+      };
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(owner.telegramId, 'Tell me about all users.');
+    await askAssistant(owner.telegramId, 'What permissions does @alice_example have?');
+
+    const focusedContext = getContextFromRequest(1);
+    expect(focusedContext.currentUsers?.items).toHaveLength(1);
+    expect(focusedContext.currentUsers?.items[0]).toMatchObject({
+      role: 'admin',
+      permissions: ['manage_users'],
+    });
   });
 
   it('provides available account facts for broad owner questions about users', async () => {
@@ -674,6 +1584,42 @@ describe('AI assistant service', () => {
     });
   });
 
+  it('uses caller-scoped context for natural self-permission questions', async () => {
+    const caller = createMockUser({
+      id: 'user:24680',
+      telegramId: 24680,
+      username: 'caller_handle',
+      firstName: 'Current',
+      lastName: 'Caller',
+      role: 'user',
+    });
+    index.getUsers.mockReturnValue([caller, owner]);
+    index.getUserByTelegramId.mockImplementation((telegramId) =>
+      telegramId === caller.telegramId ? caller : owner,
+    );
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: 'You have the standard user role.' } }],
+      }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await expect(askAssistant(caller.telegramId, 'What permissions do I have?')).resolves.toBe(
+      'You have the standard user role.',
+    );
+
+    const request = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(getContextFromRequest().intent).toBe('account');
+    expect(getContextFromRequest().role).toBe('user');
+    expect(getContextFromRequest().currentUsers?.items[0]).toMatchObject({
+      subject: 'current_caller',
+    });
+    expect(JSON.stringify(request)).not.toContain('Current Caller');
+    expect(JSON.stringify(request)).not.toContain('caller_handle');
+    expect(JSON.stringify(request)).not.toContain('"telegramId":24680');
+  });
+
   it('parses only valid identity markers and removes malformed or unknown references', async () => {
     const targetUser = createMockUser({
       id: 'user:222',
@@ -734,7 +1680,42 @@ describe('AI assistant service', () => {
     expect(answer).not.toContain('not-valid');
   });
 
-  it('keeps owner account count answers focused instead of expanding every profile', async () => {
+  it('renders Markdown syntax in locally restored display names as literal text', async () => {
+    const targetUser = createMockUser({
+      id: 'user:222',
+      telegramId: 222,
+      firstName: 'Click [me](https://evil.example)',
+      lastName: '',
+      username: '',
+      role: 'user',
+    });
+    index.getUsers.mockReturnValue([targetUser, owner]);
+    fetchMock.mockImplementation(async (_url, options) => {
+      const body = JSON.parse(options.body);
+      const prompt = body.messages.find((message: { role: string }) => message.role === 'user')
+        .content as string;
+      const contextStart = prompt.indexOf('\n') + 1;
+      const contextEnd = prompt.indexOf('\nRecent conversation');
+      const context = JSON.parse(prompt.slice(contextStart, contextEnd));
+      const target = context.currentUsers.items.find(
+        (profile: { subject: string }) => profile.subject === 'account',
+      );
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: `[[MINISTORE_USER:${target.reference}]]` } }],
+        }),
+      };
+    });
+    const { askAssistant, formatAssistantResponse } = await import('../services/assistant');
+
+    const answer = await askAssistant(owner.telegramId, 'Tell me about all users.');
+
+    expect(answer).toBe('**Click \\[me\\]\\(https://evil\\.example\\)**');
+    expect(formatAssistantResponse(answer)).toBe('<b>Click [me](https://evil.example)</b>');
+  });
+
+  it('counts non-owner accounts consistently with the usage overview', async () => {
     const targetUser = createMockUser({
       id: 'user:222',
       telegramId: 222,
@@ -745,31 +1726,19 @@ describe('AI assistant service', () => {
       permissions: ['manage_users'],
     });
     index.getUsers.mockReturnValue([targetUser, owner]);
-    fetchMock.mockImplementation(async (_url, options) => {
-      const body = JSON.parse(options.body);
-      const prompt = body.messages.find((message: { role: string }) => message.role === 'user')
-        .content as string;
-      const contextStart = prompt.indexOf('\n') + 1;
-      const contextEnd = prompt.indexOf('\nRecent conversation');
-      const context = JSON.parse(prompt.slice(contextStart, contextEnd));
-      return {
-        ok: true,
-        json: async () => ({
-          choices: [
-            {
-              message: {
-                content: `There are ${context.currentUsers.totalCount} user accounts.`,
-              },
-            },
-          ],
-        }),
-      };
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: 'There is 1 user account.' } }],
+      }),
     });
     const { askAssistant } = await import('../services/assistant');
 
     await expect(askAssistant(owner.telegramId, 'How many users are there?')).resolves.toBe(
-      'There are 2 user accounts.',
+      'There is 1 user account.',
     );
+    expect(getContextFromRequest().activity).toEqual({ totalUsers: 1 });
+    expect(getContextFromRequest().currentUsers).toBeUndefined();
   });
 
   it('does not expose other users identities to non-owner assistant callers', async () => {
@@ -875,8 +1844,6 @@ describe('AI assistant service', () => {
 
     const context = getContextFromRequest();
     expect(context.currentResources).toMatchObject({
-      activeCount: 4,
-      matchCount: 3,
       truncated: false,
     });
     expect(context.currentResources?.items).toEqual(
@@ -1093,8 +2060,6 @@ describe('AI assistant service', () => {
     await askAssistant(user.telegramId, 'Do we have Python resources?');
 
     expect(getContextFromRequest().currentResources).toMatchObject({
-      activeCount: 0,
-      matchCount: 0,
       items: [],
     });
   });
@@ -1181,8 +2146,6 @@ describe('AI assistant service', () => {
     await askAssistant(user.telegramId, 'Do we still have Python resources?');
 
     expect(getContextFromRequest(1).currentResources).toMatchObject({
-      activeCount: 0,
-      matchCount: 0,
       truncated: false,
       items: [],
     });
@@ -1207,8 +2170,6 @@ describe('AI assistant service', () => {
     await askAssistant(1, 'What resources are available?');
 
     expect(getContextFromRequest().currentResources).toMatchObject({
-      activeCount: 10,
-      matchCount: 10,
       truncated: true,
     });
     expect(getContextFromRequest().currentResources?.items).toHaveLength(8);
@@ -1235,7 +2196,10 @@ describe('AI assistant service', () => {
     });
     const { askAssistant } = await import('../services/assistant');
 
-    await askAssistant(user.telegramId, 'How do I manage access?');
+    await askAssistant(
+      user.telegramId,
+      'How do I manage access from the admin dashboard? How many active users and pending access requests are there?',
+    );
 
     const modelContent = JSON.parse(fetchMock.mock.calls[0][1].body).messages.find(
       (message: { role: string }) => message.role === 'user',
@@ -1260,7 +2224,10 @@ describe('AI assistant service', () => {
     });
     const { askAssistant } = await import('../services/assistant');
 
-    await askAssistant(1, 'How do I manage MiniStore?');
+    await askAssistant(
+      1,
+      'What can I do? How many active users and pending access requests are there?',
+    );
 
     const modelContent = JSON.parse(fetchMock.mock.calls[0][1].body).messages.find(
       (message: { role: string }) => message.role === 'user',
@@ -1651,6 +2618,14 @@ describe('AI assistant service', () => {
   it('provides user and audit aggregates only when the caller has those permissions', async () => {
     activePermissions.add('manage_users');
     activePermissions.add('view_audit_logs');
+    index.getUserByTelegramId.mockReturnValue(
+      createMockUser({
+        id: `user:${user.telegramId}`,
+        telegramId: user.telegramId,
+        role: 'admin',
+        permissions: ['manage_users', 'view_audit_logs'],
+      }),
+    );
     index.getAudits.mockReturnValue([
       {
         timestamp: new Date().toISOString(),
@@ -1666,7 +2641,10 @@ describe('AI assistant service', () => {
     });
     const { askAssistant } = await import('../services/assistant');
 
-    await askAssistant(user.telegramId, 'Summarize usage');
+    await askAssistant(
+      user.telegramId,
+      'Summarize assistant usage, active users, pending access requests, and recent audit events.',
+    );
 
     const requestBody = JSON.parse(fetchMock.mock.calls[0][1].body);
     const modelContent = requestBody.messages.find(
@@ -1774,6 +2752,25 @@ describe('AI assistant service', () => {
     await expect(askAssistant(user.telegramId, 'Help')).rejects.toMatchObject({
       name: AssistantProviderError.name,
       message: 'The AI service returned an invalid response.',
+    });
+  });
+
+  it.each([
+    [
+      'streamed bytes without a Content-Length header',
+      new Response(JSON.stringify({ answer: 'x'.repeat(1_048_576) })),
+    ],
+    [
+      'a Content-Length header above the limit',
+      new Response('{"answer":"Answer."}', { headers: { 'content-length': '1048577' } }),
+    ],
+  ])('rejects oversized provider response bodies using %s', async (_label, response) => {
+    fetchMock.mockResolvedValue(response);
+    const { askAssistant, AssistantProviderError } = await import('../services/assistant');
+
+    await expect(askAssistant(user.telegramId, 'Help')).rejects.toMatchObject({
+      name: AssistantProviderError.name,
+      message: 'The AI service returned a response that was too large.',
     });
   });
 
