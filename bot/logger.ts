@@ -36,7 +36,7 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function redactString(value: string): string {
+function redactString(value: string, includeIdentifiers = true): string {
   let redacted = value
     .replace(telegramBotApiUrl, 'https://api.telegram.org/bot[REDACTED]')
     .replace(urlCredentials, '$1[REDACTED]@')
@@ -51,9 +51,11 @@ function redactString(value: string): string {
     .replace(contextualTelegramId, '$1=[ID]');
   const sensitiveValues = [
     ...getConfiguredValues(
-      /TOKEN|SECRET|PASSWORD|SESSION|API[_-]?(?:HASH|KEY|SECRET|ID)|AUTH[_-]?KEY|CREDENTIAL|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|SIGNING[_-]?KEY|ENCRYPTION[_-]?KEY|JWT|(?:^|_)KEY(?:_|$)/i,
+      /TOKEN|SECRET|PASSWORD|SESSION|DATABASE[_-]?URL|CONNECTION[_-]?STRING|API[_-]?(?:HASH|KEY|SECRET)|AUTH[_-]?KEY|CREDENTIAL|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|SIGNING[_-]?KEY|ENCRYPTION[_-]?KEY|JWT|(?:^|_)KEY(?:_|$)/i,
     ),
-    ...getConfiguredValues(/(?:^|_)(?:API_ID|OWNER_ID|STORAGE_CHANNEL_ID|MANAGEMENT_CHANNEL_ID)$/i),
+    ...(includeIdentifiers
+      ? getConfiguredValues(/(?:^|_)(?:API_ID|OWNER_ID|STORAGE_CHANNEL_ID|MANAGEMENT_CHANNEL_ID)$/i)
+      : []),
   ].sort((a, b) => b.length - a.length);
 
   for (const sensitiveValue of sensitiveValues) {
@@ -70,6 +72,10 @@ function redactString(value: string): string {
   return redacted;
 }
 
+export function redactSensitiveText(value: string): string {
+  return redactString(value, false);
+}
+
 function isIdentifierKey(key: string): boolean {
   return key === 'id' || /(?:_id|Id)s?$/i.test(key);
 }
@@ -77,7 +83,7 @@ function isIdentifierKey(key: string): boolean {
 function redactValue(value: unknown, key?: string): unknown {
   if (
     key &&
-    /token|secret|password|session|api.?hash|api.?key|api.?id|authorization|cookie|credential|private.?key|passphrase|auth.?key|client.?secret|access.?key|signing.?key|encryption.?key|jwt|key$/i.test(
+    /token|secret|password|session|api.?hash|api.?key|api.?id|authorization|cookie|credential|private.?key|passphrase|auth.?key|client.?secret|access.?key|signing.?key|encryption.?key|database.?url|connection.?string|jwt|key$/i.test(
       key,
     )
   ) {

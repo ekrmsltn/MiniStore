@@ -23,7 +23,71 @@ function escapeHtml(value: string): string {
     .replace(/"/g, '&quot;');
 }
 
-export function formatAssistantResponse(answer: string): string {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function sanitizeAssistantLinks(
+  answer: string,
+  supportBotUsername: string | null,
+  preserveCode = true,
+): string {
+  const protectedCode: string[] = [];
+  let marker = 'MINISTOREPROTECTEDCODE';
+  while (answer.includes(marker)) marker += 'X';
+  let sanitized = preserveCode
+    ? answer.replace(/```[\s\S]*?```|`[^`\n]+`/g, (code) => {
+        const placeholder = `${marker}${protectedCode.length}END`;
+        protectedCode.push(code);
+        return placeholder;
+      })
+    : answer;
+  if (supportBotUsername) {
+    const username = supportBotUsername.replace(/^@/, '');
+    const supportLink = new RegExp(
+      `\\[@${escapeRegExp(username)}\\]\\(https:\\/\\/t\\.me\\/${escapeRegExp(username)}\\)`,
+      'gi',
+    );
+    sanitized = sanitized.replace(supportLink, `@${username}`);
+  }
+  sanitized = sanitized
+    .replace(
+      /\[([^\]\n]+)\]\((?:[a-z][a-z\d+.-]*:|\/\/|www\.)(?:[^\s()]+|\([^()\s]*\))*\)/gi,
+      '$1 (external link omitted)',
+    )
+    .replace(
+      /\b(?:[a-z][a-z\d+.-]*:\/\/|(?:mailto|tel|data|javascript|file):|www\.)[^\s<>()[\]{}]+|\/\/[^\s<>()[\]{}]+/gi,
+      (url) => {
+        const punctuation = url.match(/[.,!?;:]+$/)?.[0] ?? '';
+        return `[external link omitted]${punctuation}`;
+      },
+    );
+  const placeholderPattern = new RegExp(`${marker}(\\d+)END`, 'g');
+  return sanitized.replace(placeholderPattern, (_match, index: string) => {
+    return protectedCode[Number(index)] ?? '';
+  });
+}
+
+function getSupportBotLinkEntities(
+  answer: string,
+  supportBotUsername: string | null,
+): Array<{ type: 'text_link'; offset: number; length: number; url: string }> {
+  if (!supportBotUsername) return [];
+  const username = supportBotUsername.replace(/^@/, '');
+  const mentionPattern = new RegExp(`(?<![\\w@])@${escapeRegExp(username)}(?![\\w])`, 'gi');
+  const url = `https://t.me/${username}`;
+  return [...answer.matchAll(mentionPattern)].map((match) => ({
+    type: 'text_link',
+    offset: match.index!,
+    length: match[0].length,
+    url,
+  }));
+}
+
+export function formatAssistantResponse(
+  answer: string,
+  supportBotUsername: string | null = null,
+): string {
   const protectedMarkup: string[] = [];
   let marker = 'MINISTORETOKEN';
   while (answer.includes(marker)) marker += 'X';
@@ -33,14 +97,28 @@ export function formatAssistantResponse(answer: string): string {
     return placeholder;
   };
 
-  let formatted = answer
+  let formatted = sanitizeAssistantLinks(answer, supportBotUsername)
     .replace(/```(?:[^\n`]*\n)?([\s\S]*?)```/g, (_match, code: string) =>
       protect(`<pre>${escapeHtml(code.replace(/\n$/, ''))}</pre>`),
     )
-    .replace(/`([^`\n]+)`/g, (_match, code: string) => protect(`<code>${escapeHtml(code)}</code>`))
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_match, label: string, url: string) =>
-      protect(`<a href="${escapeHtml(url)}">${escapeHtml(label)}</a>`),
+    .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, (_match, character: string) =>
+      protect(escapeHtml(character)),
     );
+  formatted = formatted.replace(/`([^`\n]+)`/g, (_match, code: string) =>
+    protect(`<code>${escapeHtml(code)}</code>`),
+  );
+
+  formatted = formatted.replace(
+    /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    (_match, label: string) => protect(escapeHtml(`${label} (external link omitted)`)),
+  );
+
+  if (supportBotUsername) {
+    const username = supportBotUsername.replace(/^@/, '');
+    const mentionPattern = new RegExp(`(?<![\\w@])@${escapeRegExp(username)}(?![\\w])`, 'gi');
+    const supportLink = `<a href="https://t.me/${escapeHtml(username)}">${escapeHtml(`@${username}`)}</a>`;
+    formatted = formatted.replace(mentionPattern, () => protect(supportLink));
+  }
 
   const lines = formatted.split('\n');
   const tableFormatted: string[] = [];
@@ -148,12 +226,21 @@ export function prepareAssistantReply(
   answer: string,
   cancelHint: string,
   forcePlainText = false,
-): { text: string; parseMode?: 'HTML' } {
-  const safeAnswer = answer.slice(0, MAX_ANSWER_LENGTH);
-  const plainText = `${safeAnswer}\n\n${cancelHint}`;
-  if (forcePlainText) return { text: plainText };
+  supportBotUsername: string | null = null,
+): {
+  text: string;
+  parseMode?: 'HTML';
+  entities?: Array<{ type: 'text_link'; offset: number; length: number; url: string }>;
+} {
+  const sourceAnswer = answer.slice(0, MAX_ANSWER_LENGTH);
+  const plainAnswer = sanitizeAssistantLinks(sourceAnswer, supportBotUsername, false);
+  const plainText = `${plainAnswer}\n\n${cancelHint}`;
+  const entities = getSupportBotLinkEntities(plainAnswer, supportBotUsername);
+  if (forcePlainText) return { text: plainText, ...(entities.length > 0 ? { entities } : {}) };
 
-  const formatted = `${formatAssistantResponse(safeAnswer)}\n\n${cancelHint}`;
-  if (formatted.length > MAX_TELEGRAM_MESSAGE_LENGTH) return { text: plainText };
+  const formatted = `${formatAssistantResponse(sourceAnswer, supportBotUsername)}\n\n${cancelHint}`;
+  if (formatted.length > MAX_TELEGRAM_MESSAGE_LENGTH) {
+    return { text: plainText, ...(entities.length > 0 ? { entities } : {}) };
+  }
   return { text: formatted, parseMode: 'HTML' };
 }

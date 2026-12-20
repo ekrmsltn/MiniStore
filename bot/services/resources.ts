@@ -22,6 +22,7 @@ import {
   canAccessResource,
   validateVisibilityAccounts,
 } from './visibility';
+import { withUploadAuthorization } from './users';
 
 const creatingFileIds = new Set<string>();
 const versioningResourceIds = new Set<string>();
@@ -111,7 +112,7 @@ export async function createResource(
         updatedAt: now,
       };
 
-      await index.saveEntity(resource);
+      await withUploadAuthorization(uploaderId, () => index.saveEntity(resource));
       await logAudit(uploaderId, 'resource.created', resource.id, {
         title: resource.title,
         fileName: resource.fileName,
@@ -377,7 +378,7 @@ export function getDeletedResourceVersions(telegramId: number): ResourceVersionE
 }
 
 /**
- * Permanently delete a resource (remove from Management Channel and Storage Channel).
+ * Permanently delete a resource from PostgreSQL and the Storage Channel.
  */
 export async function permanentDeleteResource(resourceId: string, actorId: number): Promise<void> {
   const resource = index.getResource(resourceId);
@@ -430,7 +431,7 @@ export async function permanentDeleteResource(resourceId: string, actorId: numbe
     await index.deleteEntity(version.id);
   }
 
-  // Delete the resource entity from the Management Channel
+  // Delete the resource metadata after its stored media has been removed.
   await index.deleteEntity(resourceId);
   await logAudit(actorId, 'resource.permanently_deleted', resource.id, {
     title: resource.title,
@@ -605,8 +606,6 @@ export async function createResourceVersion(
           updatedAt: now,
         };
 
-        await index.saveEntity(previousVersion);
-
         const updated: ResourceEntity = {
           ...resource,
           fileName: file.fileName,
@@ -619,7 +618,10 @@ export async function createResourceVersion(
           updatedAt: now,
         };
 
-        await index.updateEntity(updated);
+        await withUploadAuthorization(actorId, async () => {
+          await index.saveEntity(previousVersion);
+          await index.updateEntity(updated);
+        });
         committed = true;
         await logAudit(actorId, 'resource.versioned', resource.id, {
           newVersion: updated.version,

@@ -9,14 +9,11 @@ import {
 
 const mtprotoMocks = vi.hoisted(() => ({
   iterateChannelHistory: vi.fn(),
-  getChannelMessage: vi.fn(),
-  checkChannelReadAccess: vi.fn(),
-  deleteChannelMessage: vi.fn(),
 }));
 
 vi.mock('../telegram/mtproto', () => mtprotoMocks);
 
-describe('Management channel persistence', () => {
+describe('Management Channel import reader', () => {
   beforeEach(() => {
     setupEnv();
     vi.resetModules();
@@ -212,25 +209,4 @@ describe('Management channel persistence', () => {
     await expect(getAllEntityRecords()).rejects.toThrow('not a valid MiniStore entity');
   });
 
-  it('uses the authenticated channel account when Bot API entity deletion fails', async () => {
-    const deleteMessage = vi
-      .fn()
-      .mockRejectedValue(new Error('https://api.telegram.org/bot123456:bot-secret/deleteMessage'));
-    mtprotoMocks.deleteChannelMessage.mockResolvedValue(undefined);
-    vi.doMock('grammy', () => ({
-      Api: class {
-        deleteMessage = deleteMessage;
-      },
-    }));
-
-    try {
-      const { deleteEntity } = await import('../telegram/management');
-      await expect(deleteEntity(34)).resolves.toBe(true);
-
-      expect(deleteMessage).toHaveBeenCalledWith('-1009876543210', 34);
-      expect(mtprotoMocks.deleteChannelMessage).toHaveBeenCalledWith('-1009876543210', 34);
-    } finally {
-      vi.doUnmock('grammy');
-    }
-  });
 });

@@ -14,6 +14,12 @@ import { index } from '../../telegram/index';
 import { isAdminUser, renderScreen } from './shared';
 
 const config = loadConfig();
+const folderBackTargets = new Map<number, { folderId: string; callbackData: string }>();
+
+export function getAdminFolderBackCallback(telegramId: number, folderId: string): string {
+  const target = folderBackTargets.get(telegramId);
+  return target?.folderId === folderId ? target.callbackData : 'admin:folders';
+}
 
 export async function showAdminResources(ctx: Context, page = 0): Promise<void> {
   const telegramId = ctx.from?.id;
@@ -35,7 +41,9 @@ export async function showAdminResources(ctx: Context, page = 0): Promise<void> 
   if (safePage + 1 < pageCount) keyboard.text('Next ›', `admin:resources:${safePage + 1}`);
   if (safePage > 0 || safePage + 1 < pageCount) keyboard.row();
   if (hasPermission(telegramId, 'upload_resources')) {
-    keyboard.text('📤 Upload to root', 'lib:upload:root').text('← Admin menu', 'admin:back');
+    keyboard
+      .text('📤 Upload to root', `lib:upload:root|admin:resources:${safePage}`)
+      .text('← Admin menu', 'admin:back');
   } else {
     keyboard.text('← Admin menu', 'admin:back');
   }
@@ -60,13 +68,18 @@ export async function showAdminFolders(ctx: Context, page = 0): Promise<void> {
   const keyboard = new InlineKeyboard();
   for (const folder of folders.slice(safePage * pageSize, (safePage + 1) * pageSize)) {
     keyboard
-      .text(`📁 ${folder.name}`.slice(0, 60), `lib:folder:${folder.id.slice('folder:'.length)}`)
+      .text(
+        `📁 ${folder.name}`.slice(0, 60),
+        `lib:folder:${folder.id.slice('folder:'.length)}|admin:folders:${safePage}`,
+      )
       .row();
   }
   if (safePage > 0) keyboard.text('‹ Previous', `admin:folders:${safePage - 1}`);
   if (safePage + 1 < pageCount) keyboard.text('Next ›', `admin:folders:${safePage + 1}`);
   if (safePage > 0 || safePage + 1 < pageCount) keyboard.row();
-  keyboard.text('➕ New root folder', 'lib:folder-create:root').text('← Admin menu', 'admin:back');
+  keyboard
+    .text('➕ New root folder', `lib:folder-create:root|admin:folders:${safePage}`)
+    .text('← Admin menu', 'admin:back');
   await renderScreen(
     ctx,
     folders.length
@@ -76,8 +89,17 @@ export async function showAdminFolders(ctx: Context, page = 0): Promise<void> {
   );
 }
 
-export async function showAdminFolder(ctx: Context, folderId: string): Promise<void> {
+export async function showAdminFolder(
+  ctx: Context,
+  folderId: string,
+  backCallback?: string,
+): Promise<void> {
   const telegramId = ctx.from?.id;
+  if (telegramId && backCallback) {
+    folderBackTargets.set(telegramId, { folderId, callbackData: backCallback });
+  }
+  const resolvedBackCallback =
+    (telegramId ? getAdminFolderBackCallback(telegramId, folderId) : undefined) ?? 'admin:folders';
   const folder = index.getFolder(folderId);
   if (
     !telegramId ||
@@ -107,17 +129,31 @@ export async function showAdminFolder(ctx: Context, folderId: string): Promise<v
   const keyboard = new InlineKeyboard()
     .text('📂 Browse contents', `lib:browse:${folder.id.slice('folder:'.length)}`)
     .row()
-    .text('➕ Add subfolder', `lib:folder-create:${folder.id.slice('folder:'.length)}`)
-    .text('✏️ Rename', `lib:folder-rename:${folder.id.slice('folder:'.length)}`)
+    .text(
+      '➕ Add subfolder',
+      `lib:folder-create:${folder.id.slice('folder:'.length)}|lib:folder:${folder.id.slice('folder:'.length)}`,
+    )
+    .text(
+      '✏️ Rename',
+      `lib:folder-rename:${folder.id.slice('folder:'.length)}|${resolvedBackCallback}`,
+    )
     .row()
     .text('↔️ Move folder', `lib:folder-move:${folder.id.slice('folder:'.length)}`);
   if (hasPermission(telegramId, 'delete_resources')) {
-    keyboard.text('🗑️ Delete', `lib:folder-delete:${folder.id.slice('folder:'.length)}`);
+    keyboard.text(
+      '🗑️ Delete',
+      `lib:folder-delete:${folder.id.slice('folder:'.length)}|${resolvedBackCallback}`,
+    );
   }
   if (folder.parentId && canAccessFolder(telegramId, folder.parentId)) {
-    keyboard.row().text('← Parent folder', `lib:folder:${folder.parentId.slice('folder:'.length)}`);
+    keyboard
+      .row()
+      .text(
+        '← Parent folder',
+        `lib:folder:${folder.parentId.slice('folder:'.length)}|${resolvedBackCallback}`,
+      );
   }
-  keyboard.row().text('← Folders', 'admin:folders').text('Admin menu', 'admin:back');
+  keyboard.row().text('← Folders', resolvedBackCallback).text('Admin menu', 'admin:back');
   keyboard
     .row()
     .text(
@@ -171,9 +207,9 @@ export async function showRecycleBin(ctx: Context, page = 0): Promise<void> {
       keyboard
         .text(
           `🗑️ ${entry.name}`.slice(0, 45),
-          `lib:trash-version:${resourceToken}:${entry.version}`,
+          `lib:trash-version:${resourceToken}:${entry.version}:${safePage}`,
         )
-        .text('Restore', `lib:restore-version:${resourceToken}:${entry.version}`)
+        .text('Restore', `lib:restore-version:${resourceToken}:${entry.version}:${safePage}`)
         .row();
     } else {
       const isFolder = entry.kind === 'folder';
@@ -181,9 +217,9 @@ export async function showRecycleBin(ctx: Context, page = 0): Promise<void> {
       keyboard
         .text(
           `${isFolder ? '📁' : '📄'} ${entry.name}`.slice(0, 45),
-          `lib:trash-${entry.kind}:${token}`,
+          `lib:trash-${entry.kind}:${token}:${safePage}`,
         )
-        .text('Restore', `lib:restore-${entry.kind}:${token}`)
+        .text('Restore', `lib:restore-${entry.kind}:${token}:${safePage}`)
         .row();
     }
   }
@@ -213,7 +249,7 @@ export async function showAdminUsers(ctx: Context, page = 0): Promise<void> {
     keyboard
       .text(
         `${target.role === 'pending' ? '⏳' : '👤'} ${name}`.slice(0, 55),
-        `lib:user:${target.telegramId}`,
+        `lib:user:${target.telegramId}|admin:users:${safePage}`,
       )
       .row();
   }
@@ -267,7 +303,11 @@ export async function showAssistantUsageOverview(ctx: Context, page = 0): Promis
   );
 }
 
-export async function showAdminUser(ctx: Context, targetId: number): Promise<void> {
+export async function showAdminUser(
+  ctx: Context,
+  targetId: number,
+  backCallback = 'admin:users',
+): Promise<void> {
   const actorId = ctx.from?.id;
   const target = getUserById(targetId);
   if (!actorId || !hasPermission(actorId, 'manage_users')) return;
@@ -275,7 +315,7 @@ export async function showAdminUser(ctx: Context, targetId: number): Promise<voi
     await renderScreen(
       ctx,
       'This user is no longer available.',
-      new InlineKeyboard().text('← Users', 'admin:users').text('Admin menu', 'admin:back'),
+      new InlineKeyboard().text('← Users', backCallback).text('Admin menu', 'admin:back'),
     );
     return;
   }
@@ -286,32 +326,38 @@ export async function showAdminUser(ctx: Context, targetId: number): Promise<voi
   const keyboard = new InlineKeyboard();
   if (target.role === 'pending') {
     keyboard
-      .text('✅ Approve', `approve:${targetId}`)
-      .text('❌ Reject', `reject:${targetId}`)
+      .text('✅ Approve', `approve:${targetId}|${backCallback}`)
+      .text('❌ Reject', `reject:${targetId}|${backCallback}`)
       .row();
   }
   if (actorId === config.ownerId && target.role === 'user' && target.status === 'active') {
-    keyboard.text('⬆️ Promote to admin', `lib:user-action:promote:${targetId}`).row();
+    keyboard
+      .text('⬆️ Promote to admin', `lib:user-action:promote:${targetId}|${backCallback}`)
+      .row();
   }
   if (actorId === config.ownerId && target.role === 'admin') {
     keyboard
-      .text('⬇️ Demote', `lib:user-action:demote:${targetId}`)
-      .text('🔑 Permissions', `lib:permissions:${targetId}`)
+      .text('⬇️ Demote', `lib:user-action:demote:${targetId}|${backCallback}`)
+      .text('🔑 Permissions', `lib:permissions:${targetId}|${backCallback}`)
       .row();
   }
   if (actorId === config.ownerId && target.role !== 'owner' && target.status === 'active') {
     keyboard
-      .text('⏸️ Suspend', `lib:user-action:suspend:${targetId}`)
-      .text('🚫 Block', `lib:user-action:block:${targetId}`)
+      .text('⏸️ Suspend', `lib:user-action:suspend:${targetId}|${backCallback}`)
+      .text('🚫 Block', `lib:user-action:block:${targetId}|${backCallback}`)
       .row();
   } else if (actorId === config.ownerId && ['suspended', 'blocked'].includes(target.status)) {
-    keyboard.text('✅ Reactivate', `lib:user-action:unblock:${targetId}`).row();
+    keyboard.text('✅ Reactivate', `lib:user-action:unblock:${targetId}|${backCallback}`).row();
   }
-  keyboard.text('← Users', 'admin:users').text('Admin menu', 'admin:back');
+  keyboard.text('← Users', backCallback).text('Admin menu', 'admin:back');
   await renderScreen(ctx, `${name}\nRole: ${target.role} · Status: ${target.status}`, keyboard);
 }
 
-export async function showAdminPermissions(ctx: Context, targetId: number): Promise<void> {
+export async function showAdminPermissions(
+  ctx: Context,
+  targetId: number,
+  backCallback = 'admin:users',
+): Promise<void> {
   const actorId = ctx.from?.id;
   const target = getUserById(targetId);
   if (actorId !== config.ownerId) return;
@@ -319,7 +365,7 @@ export async function showAdminPermissions(ctx: Context, targetId: number): Prom
     await renderScreen(
       ctx,
       'This admin is no longer available.',
-      new InlineKeyboard().text('← Users', 'admin:users'),
+      new InlineKeyboard().text('← Users', backCallback),
     );
     return;
   }
@@ -329,11 +375,11 @@ export async function showAdminPermissions(ctx: Context, targetId: number): Prom
     keyboard
       .text(
         `${enabled ? '✅' : '⬜'} ${permission.replaceAll('_', ' ')}`,
-        `lib:permission:${targetId}:${permission}`,
+        `lib:permission:${targetId}:${permission}|${backCallback}`,
       )
       .row();
   }
-  keyboard.text('← User', `lib:user:${targetId}`);
+  keyboard.text('← User', `lib:user:${targetId}|${backCallback}`);
   await renderScreen(
     ctx,
     `🔑 Permissions for ${target.firstName || target.username || targetId}\nTap to toggle a permission.`,
@@ -416,8 +462,14 @@ export async function showPendingRequests(ctx: Context, page = 0): Promise<void>
       `ID:${requestedUser.telegramId}`;
     const buttonName = name.replace(/\p{Cc}/gu, ' ').slice(0, 30);
     return [
-      { text: `Approve ${buttonName}`, callback_data: `approve:${requestedUser.telegramId}` },
-      { text: `Reject ${buttonName}`, callback_data: `reject:${requestedUser.telegramId}` },
+      {
+        text: `Approve ${buttonName}`,
+        callback_data: `approve:${requestedUser.telegramId}|admin:requests:${safePage}`,
+      },
+      {
+        text: `Reject ${buttonName}`,
+        callback_data: `reject:${requestedUser.telegramId}|admin:requests:${safePage}`,
+      },
     ];
   });
   const inlineKeyboard = new InlineKeyboard();

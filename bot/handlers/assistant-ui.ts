@@ -6,6 +6,7 @@ import {
   askAssistantWithResources,
   AssistantCancelledError,
   AssistantProviderError,
+  cancelAssistantConversation,
   AssistantUsageStatus,
   getAssistantConversationLength,
   getAssistantUsageStatus,
@@ -17,9 +18,24 @@ import {
   assistantFlowActive,
   assistantThinkingMessages,
   AssistantPromptMessage,
+  clearAssistantPromptMessages,
   rememberAssistantPrompt,
   textActionState,
 } from './state';
+
+export async function deactivateAssistantFlow(ctx: Context, telegramId: number): Promise<void> {
+  const wasActive = assistantFlowActive.delete(telegramId);
+  const hadPendingQuestion = textActionState.get(telegramId)?.type === 'assistant-question';
+  if (hadPendingQuestion) textActionState.delete(telegramId);
+  const hadThinkingMessage = assistantThinkingMessages.has(telegramId);
+
+  cancelAssistantConversation(telegramId);
+  clearAssistantPromptMessages(telegramId);
+
+  if (wasActive || hadPendingQuestion || hadThinkingMessage) {
+    await deleteAssistantThinkingMessage(ctx, telegramId);
+  }
+}
 
 export async function replyWithAssistant(
   ctx: Context,
@@ -38,6 +54,8 @@ export async function replyWithAssistant(
     });
   }
   try {
+    if (!assistantFlowActive.has(telegramId)) return;
+
     let assistantReply: Awaited<ReturnType<typeof askAssistantWithResources>>;
     try {
       assistantReply = await askAssistantWithResources(
@@ -130,6 +148,7 @@ async function sendAssistantReply(
   const replyMarkup = getAssistantResourceKeyboard(resourceIds, telegramId);
   const options = {
     ...(reply.parseMode ? { parse_mode: reply.parseMode } : {}),
+    ...(reply.entities ? { entities: reply.entities } : {}),
     ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
   };
   if (!reply.parseMode) {
@@ -151,8 +170,10 @@ async function sendAssistantReply(
       description: error.description,
       msg: 'Telegram rejected formatted assistant reply; retrying as plain text',
     });
+    const plainReply = prepareAssistantReply(answer, assistantCancelHint, true);
     return getSentMessageId(
-      await ctx.reply(prepareAssistantReply(answer, assistantCancelHint, true).text, {
+      await ctx.reply(plainReply.text, {
+        ...(plainReply.entities ? { entities: plainReply.entities } : {}),
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       }),
     );
@@ -188,6 +209,7 @@ async function editAssistantReply(
   const replyMarkup = getAssistantResourceKeyboard(resourceIds, previousReply.userId);
   const options = {
     ...(reply.parseMode ? { parse_mode: reply.parseMode } : {}),
+    ...(reply.entities ? { entities: reply.entities } : {}),
     reply_markup: replyMarkup ?? new InlineKeyboard(),
   };
   if (!reply.parseMode) {
@@ -242,11 +264,15 @@ async function editAssistantReply(
       userId: previousReply.userId,
       msg: 'Telegram rejected edited assistant reply formatting; retrying as plain text',
     });
+    const plainReply = prepareAssistantReply(answer, assistantCancelHint, true);
     const result = await ctx.api.editMessageText(
       previousReply.chatId,
       previousReply.replyMessageId,
-      prepareAssistantReply(answer, assistantCancelHint, true).text,
-      { reply_markup: replyMarkup ?? new InlineKeyboard() },
+      plainReply.text,
+      {
+        ...(plainReply.entities ? { entities: plainReply.entities } : {}),
+        reply_markup: replyMarkup ?? new InlineKeyboard(),
+      },
     );
     return typeof result === 'boolean' ? previousReply.replyMessageId : result.message_id;
   }

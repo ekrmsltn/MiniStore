@@ -1,11 +1,10 @@
 import type { ResourceEntity } from '../../models';
 import { index } from '../../telegram/index';
+import type { AssistantIntent } from './router';
 
 type ConversationMessage = { role: 'user' | 'assistant'; content: string };
 
 export interface AssistantResourceContext {
-  activeCount: number;
-  matchCount: number;
   truncated: boolean;
   items: Array<{
     resourceId: string;
@@ -62,6 +61,7 @@ const resourceQueryStopWords = new Set([
   'me',
   'many',
   'more',
+  'need',
   'one',
   'ones',
   'of',
@@ -89,6 +89,8 @@ const resourceQueryStopWords = new Set([
   'which',
   'with',
   'we',
+  'want',
+  'looking',
   'you',
   'those',
 ]);
@@ -108,15 +110,6 @@ function getResourceQueryTerms(question: string): string[] {
         ?.filter((term) => !resourceQueryStopWords.has(term) && !/^\d+$/.test(term)) ?? [],
     ),
   ).slice(0, 30);
-}
-
-function isResourceCatalogQuestion(question: string): boolean {
-  return (
-    /\b(resources?|files?|documents?|guides?|manuals?|library|catalog|store)\b/i.test(question) ||
-    /\b(do (?:we|you) (?:still )?have|is there|are there|what(?:'s| is) available|looking for|find|search)\b/i.test(
-      question,
-    )
-  );
 }
 
 function getResourceFolderPath(folderId: string | null): string {
@@ -139,30 +132,37 @@ export function getAssistantResourceContext(
   question: string,
   previousMessages: ConversationMessage[],
   activeResources: ResourceEntity[],
+  intent: AssistantIntent,
+  searchTerms: string[] = [],
+  isFollowUp = false,
 ): AssistantResourceContext | undefined {
   const recentResourceQuestion =
     [...previousMessages].reverse().find((message) => message.role === 'user')?.content ?? '';
-  const recentResourceConversation = isResourceCatalogQuestion(recentResourceQuestion);
-  if (!isResourceCatalogQuestion(question) && !recentResourceConversation) return undefined;
+  const recentResourceAnswer =
+    [...previousMessages].reverse().find((message) => message.role === 'assistant')?.content ?? '';
+  const recentResourceConversation = isFollowUp;
+  const currentResourceQuestion = intent === 'resource_lookup' || intent === 'browse';
+  if (!currentResourceQuestion && !recentResourceConversation) return undefined;
 
-  const normalizedQuestion = normalizeResourceText(question);
+  const resourceHistory = recentResourceConversation
+    ? `${recentResourceQuestion} ${recentResourceAnswer}`
+    : '';
+  const normalizedQuestion = normalizeResourceText(`${question} ${resourceHistory}`);
   const questionTokenSet = new Set(normalizedQuestion.match(/[\p{L}\p{N}]{2,}/gu) ?? []);
-  const explicitResourceId = question.match(/\bresource:[a-z0-9_-]+\b/i)?.[0];
+  const explicitResourceId = `${question} ${resourceHistory}`.match(
+    /\bresource:[a-z0-9_-]+\b/i,
+  )?.[0];
   const currentQuestionTerms = getResourceQueryTerms(question);
-  const recentResourceTerms = getResourceQueryTerms(recentResourceQuestion);
-  const questionTerms =
-    currentQuestionTerms.length > 0 ? currentQuestionTerms : recentResourceTerms;
-  const broadCatalogFollowUp =
-    recentResourceConversation &&
-    currentQuestionTerms.length === 0 &&
-    recentResourceTerms.length === 0;
+  const questionTerms = Array.from(
+    new Set([
+      ...currentQuestionTerms,
+      ...searchTerms.map((term) => getResourceQueryTerms(term)).flat(),
+      ...(recentResourceConversation ? getResourceQueryTerms(resourceHistory) : []),
+    ]),
+  ).slice(0, 30);
   const asksForCatalog =
-    broadCatalogFollowUp ||
-    (currentQuestionTerms.length === 0 &&
-      /\b(all|available|catalog|list|recent|latest|what|which|how many|number of|resources?|files?|documents?)\b/i.test(
-        question,
-      ));
-  const resourceQuestion = isResourceCatalogQuestion(question) || recentResourceConversation;
+    intent === 'browse' || (recentResourceConversation && questionTerms.length === 0);
+  const resourceQuestion = currentResourceQuestion || recentResourceConversation;
 
   const rankedResources = activeResources
     .map((resource) => {
@@ -234,8 +234,6 @@ export function getAssistantResourceContext(
     }));
 
   return {
-    activeCount: activeResources.length,
-    matchCount: rankedResources.length,
     truncated: rankedResources.length > items.length,
     items,
   };

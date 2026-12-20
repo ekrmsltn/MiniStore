@@ -8,7 +8,8 @@ import { getFolderBreadcrumb } from '../services/folders';
 import { hasPermission } from '../services/permissions';
 import { canAccessFolder, canAccessResource } from '../services/visibility';
 import { textActionState, type TextAction } from './state';
-import { addBackButton, isAdminUser, renderScreen } from './screens/shared';
+import { clearUploadState } from './uploads';
+import { addBackButton, isAdminUser, prepareForNavigation, renderScreen } from './screens/shared';
 
 type BrowseSort = 'name' | 'recent';
 
@@ -38,6 +39,15 @@ function getResourceCallbackData(resourceId: string, backCallback: string): stri
   return `lib:resource:${resourceId.slice('resource:'.length)}|${backCallback}`;
 }
 
+export function getResourceBackCallback(ctx: Context, telegramId: number): string {
+  const navigationKey = getNavigationMessageKey(ctx);
+  return (
+    (navigationKey ? resourceBackTargets.get(navigationKey)?.callbackData : undefined) ??
+    userResourceBackTargets.get(telegramId)?.callbackData ??
+    'lib:home'
+  );
+}
+
 export function getHomeKeyboard(telegramId: number): InlineKeyboard {
   const keyboard = new InlineKeyboard()
     .text('📂 Browse files', 'lib:browse:root')
@@ -56,7 +66,8 @@ export function getHomeKeyboard(telegramId: number): InlineKeyboard {
 
 export async function showHome(ctx: Context): Promise<void> {
   const telegramId = ctx.from?.id;
-  if (!telegramId || !canAccessStore(telegramId)) {
+  if (!telegramId) return;
+  if (!canAccessStore(telegramId)) {
     await renderScreen(
       ctx,
       'Your MiniStore account is not active. Use /start to check access.',
@@ -167,10 +178,16 @@ export async function showBrowse(
     keyboard.text('Next ›', `lib:page:${folderToken}:${safePage + 1}:${sort}`);
   if (safePage > 0 || safePage + 1 < pageCount) keyboard.row();
   if (hasPermission(telegramId, 'upload_resources')) {
-    keyboard.text('📤 Upload here', `lib:upload:${folderToken}`);
+    keyboard.text(
+      '📤 Upload here',
+      `lib:upload:${folderToken}|lib:b:${folderToken}:${safePage}:${sort === 'recent' ? 'r' : 'n'}`,
+    );
   }
   if (hasPermission(telegramId, 'manage_folders')) {
-    keyboard.text('➕ New folder', `lib:folder-create:${folderToken}`);
+    keyboard.text(
+      '➕ New folder',
+      `lib:folder-create:${folderToken}|lib:b:${folderToken}:${safePage}:${sort === 'recent' ? 'r' : 'n'}`,
+    );
   }
   if (
     hasPermission(telegramId, 'upload_resources') ||
@@ -313,7 +330,7 @@ export async function showSearchResults(ctx: Context, query: string): Promise<vo
       )
       .row();
   }
-  keyboard.text('🔍 Search again', 'lib:search');
+  keyboard.text('🔍 Search again', `lib:search-again:${searchToken}`);
   addBackButton(keyboard);
   await renderScreen(
     ctx,
@@ -328,7 +345,7 @@ export async function showLastSearchResults(ctx: Context, searchToken: string): 
   const telegramId = ctx.from?.id;
   const search = searchQueriesByToken.get(searchToken);
   if (telegramId && search?.telegramId === telegramId) return showSearchResults(ctx, search.query);
-  await promptForText(ctx, { type: 'search' }, 'Send a search phrase to find files.');
+  await promptForText(ctx, { type: 'search' }, 'Send a search phrase to find files.', 'lib:home');
 }
 
 export async function showFavorites(ctx: Context): Promise<void> {
@@ -361,18 +378,42 @@ export async function promptForText(
   ctx: Context,
   action: TextAction,
   message: string,
+  backCallback = getTextActionBackCallback(action),
 ): Promise<void> {
   const telegramId = ctx.from?.id;
   if (!telegramId) return;
-  textActionState.set(telegramId, action);
+  if (action.type === 'assistant-question') clearUploadState(telegramId);
+  else await prepareForNavigation(ctx, telegramId);
+  textActionState.set(
+    telegramId,
+    action.type === 'folder-create' ? { ...action, returnTarget: backCallback } : action,
+  );
   await ctx.reply(message, {
-    reply_markup: new InlineKeyboard().text('Cancel', 'lib:cancel'),
+    reply_markup: new InlineKeyboard().text('← Back', backCallback),
   });
+}
+
+function getTextActionBackCallback(action: TextAction): string {
+  switch (action.type) {
+    case 'folder-create':
+      return `lib:browse:${action.parentId?.slice('folder:'.length) || 'root'}`;
+    case 'folder-rename':
+      return `lib:folder:${action.folderId.slice('folder:'.length)}`;
+    case 'resource-rename':
+    case 'resource-description':
+    case 'resource-tags':
+    case 'resource-category':
+      return `lib:resource:${action.resourceId.slice('resource:'.length)}`;
+    case 'search':
+    case 'assistant-question':
+      return 'lib:home';
+  }
 }
 export {
   showAdminResources,
   showAdminFolders,
   showAdminFolder,
+  getAdminFolderBackCallback,
   showRecycleBin,
   showAdminUsers,
   showAssistantUsageOverview,

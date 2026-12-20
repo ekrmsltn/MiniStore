@@ -35,16 +35,22 @@ async function createClient(): Promise<TelegramClient> {
   try {
     await telegramClient.connect();
     if (!(await telegramClient.checkAuthorization())) {
-      await telegramClient.disconnect();
       throw new Error('The configured Telegram user session is not authorized');
     }
     const user = await telegramClient.getMe();
     if (String(user.id) !== String(config.ownerId)) {
-      await telegramClient.disconnect();
       throw new Error('The configured Telegram user session does not match OWNER_ID');
     }
     return telegramClient;
   } catch (error) {
+    try {
+      await telegramClient.disconnect();
+    } catch (disconnectError) {
+      logger.warn({
+        err: disconnectError,
+        msg: 'Failed to disconnect MTProto client after setup error',
+      });
+    }
     if (
       error instanceof Error &&
       (error.message === 'The configured Telegram user session is not authorized' ||

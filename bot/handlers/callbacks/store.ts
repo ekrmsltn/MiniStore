@@ -6,7 +6,7 @@ import {
   canAccessStore,
   promoteUser,
   demoteUser,
-  updateUserPermissions,
+  toggleUserPermission,
   suspendUser,
   blockUser,
   unblockUser,
@@ -35,9 +35,12 @@ import { canAccessFolder, canAccessResource, canAccessResourceId } from '../../s
 import { index } from '../../telegram/index';
 import { textActionState } from '../state';
 import { promptForUpload } from '../uploads';
+import { prepareForNavigation } from '../screens/shared';
 import {
   folderIdFromToken,
+  getAdminFolderBackCallback,
   getAdminKeyboard,
+  getResourceBackCallback,
   isAdminUser,
   promptForText,
   renderScreen,
@@ -60,6 +63,45 @@ import {
 } from '../screens';
 
 const config = loadConfig();
+
+async function showBackTarget(
+  ctx: Context,
+  target: string,
+  fallback: () => Promise<void>,
+): Promise<void> {
+  if (target === 'lib:home') return showHome(ctx);
+  if (target === 'lib:favorites') return showFavorites(ctx);
+  if (target.startsWith('lib:search-results:')) {
+    return showLastSearchResults(ctx, target.slice('lib:search-results:'.length));
+  }
+  if (target.startsWith('lib:b:')) {
+    const [, , folderToken, pageText, sortText] = target.split(':');
+    return showBrowse(
+      ctx,
+      folderToken === 'root' ? null : folderIdFromToken(folderToken),
+      Number(pageText || 0),
+      sortText === 'r' ? 'recent' : 'name',
+    );
+  }
+  if (target.startsWith('lib:browse:')) {
+    const folderToken = target.slice('lib:browse:'.length);
+    return showBrowse(ctx, folderToken === 'root' ? null : folderIdFromToken(folderToken));
+  }
+  if (target.startsWith('admin:resources')) {
+    return showAdminResources(ctx, Number(target.split(':')[2] || 0));
+  }
+  if (target.startsWith('admin:folders')) {
+    return showAdminFolders(ctx, Number(target.split(':')[2] || 0));
+  }
+  if (target.startsWith('admin:recycle')) {
+    return showRecycleBin(ctx, Number(target.split(':')[2] || 0));
+  }
+  if (target.startsWith('lib:folder:')) {
+    const folderToken = target.slice('lib:folder:'.length).split('|', 1)[0];
+    return showAdminFolder(ctx, folderIdFromToken(folderToken));
+  }
+  return fallback();
+}
 
 export function registerStoreCallbacks(bot: Bot<Context>): void {
   /**
@@ -101,6 +143,7 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
     }
 
     if (data === 'lib:noop') return;
+    await prepareForNavigation(ctx, user.id);
     if (data === 'lib:home') return showHome(ctx);
     if (data === 'lib:browse:root') return showBrowse(ctx, null);
     if (data.startsWith('lib:b:')) {
@@ -113,7 +156,21 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       );
     }
     if (data === 'lib:search') {
-      return promptForText(ctx, { type: 'search' }, 'Send a search phrase to find files.');
+      return promptForText(
+        ctx,
+        { type: 'search' },
+        'Send a search phrase to find files.',
+        'lib:home',
+      );
+    }
+    if (data.startsWith('lib:search-again:')) {
+      const searchToken = data.slice('lib:search-again:'.length);
+      return promptForText(
+        ctx,
+        { type: 'search' },
+        'Send a search phrase to find files.',
+        `lib:search-results:${searchToken}`,
+      );
     }
     if (data.startsWith('lib:search-results:')) {
       return showLastSearchResults(ctx, data.slice('lib:search-results:'.length));
@@ -274,7 +331,7 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       if (!hasPermission(user.id, 'delete_resources')) {
         return ctx.reply('You do not have permission to manage the recycle bin.');
       }
-      const [, , resourceToken, versionText] = data.split(':');
+      const [, , resourceToken, versionText, pageText] = data.split(':');
       const resourceId = resourceIdFromToken(resourceToken);
       const versionNumber = Number(versionText);
       const resource = getResource(resourceId);
@@ -290,14 +347,14 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       const keyboard = new InlineKeyboard()
         .text(
           '♻️ Restore version',
-          `lib:restore-version:${resourceId.slice('resource:'.length)}:${versionNumber}`,
+          `lib:restore-version:${resourceId.slice('resource:'.length)}:${versionNumber}:${Number(pageText || 0)}`,
         )
         .text(
           'Delete permanently',
-          `lib:purge-version:${resourceId.slice('resource:'.length)}:${versionNumber}`,
+          `lib:purge-version:${resourceId.slice('resource:'.length)}:${versionNumber}:${Number(pageText || 0)}`,
         )
         .row()
-        .text('← Recycle bin', 'admin:recycle');
+        .text('← Recycle bin', `admin:recycle:${Number(pageText || 0)}`);
       return renderScreen(
         ctx,
         `🗑️ ${resource.title} · v${version.version}\n${version.fileName}\nDeleted ${version.deletedAt ?? 'date unavailable'}`,
@@ -308,19 +365,19 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       if (!hasPermission(user.id, 'delete_resources')) {
         return ctx.reply('You do not have permission to restore file versions.');
       }
-      const [, , resourceToken, versionText] = data.split(':');
+      const [, , resourceToken, versionText, pageText] = data.split(':');
       const resourceId = resourceIdFromToken(resourceToken);
       const versionNumber = Number(versionText);
       if (!Number.isSafeInteger(versionNumber))
         return ctx.reply('This file version is unavailable.');
       await restoreResourceVersion(resourceId, versionNumber, user.id);
-      return showRecycleBin(ctx);
+      return showRecycleBin(ctx, Number(pageText || 0));
     }
     if (data.startsWith('lib:purge-version-confirm:')) {
       if (!hasPermission(user.id, 'delete_resources')) {
         return ctx.reply('You do not have permission to permanently delete file versions.');
       }
-      const [, , resourceToken, versionText] = data.split(':');
+      const [, , resourceToken, versionText, pageText] = data.split(':');
       const resourceId = resourceIdFromToken(resourceToken);
       const versionNumber = Number(versionText);
       if (!Number.isSafeInteger(versionNumber))
@@ -337,13 +394,13 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
           'Could not permanently delete this version. It remains in the recycle bin. Verify the owner account can delete messages in both Telegram channels, then retry.',
         );
       }
-      return showRecycleBin(ctx);
+      return showRecycleBin(ctx, Number(pageText || 0));
     }
     if (data.startsWith('lib:purge-version:')) {
       if (!hasPermission(user.id, 'delete_resources')) {
         return ctx.reply('You do not have permission to permanently delete file versions.');
       }
-      const [, , resourceToken, versionText] = data.split(':');
+      const [, , resourceToken, versionText, pageText] = data.split(':');
       const resourceId = resourceIdFromToken(resourceToken);
       const versionNumber = Number(versionText);
       const resource = getResource(resourceId);
@@ -359,12 +416,12 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       const keyboard = new InlineKeyboard()
         .text(
           'Confirm permanent deletion',
-          `lib:purge-version-confirm:${resourceId.slice('resource:'.length)}:${versionNumber}`,
+          `lib:purge-version-confirm:${resourceId.slice('resource:'.length)}:${versionNumber}:${Number(pageText || 0)}`,
         )
         .row()
         .text(
           'Cancel',
-          `lib:trash-version:${resourceId.slice('resource:'.length)}:${versionNumber}`,
+          `lib:trash-version:${resourceId.slice('resource:'.length)}:${versionNumber}:${Number(pageText || 0)}`,
         );
       return renderScreen(
         ctx,
@@ -384,17 +441,22 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       return showResource(ctx, resourceId);
     }
     if (data.startsWith('lib:upload:')) {
-      const target = data.slice('lib:upload:'.length);
+      const [uploadTarget, backTarget] = data.slice('lib:upload:'.length).split('|', 2);
       if (!hasPermission(user.id, 'upload_resources'))
         return ctx.reply('You do not have permission to upload files.');
-      const folderId = target === 'root' ? null : folderIdFromToken(target);
+      const folderId = uploadTarget === 'root' ? null : folderIdFromToken(uploadTarget);
       if (folderId && !canAccessFolder(user.id, folderId)) {
         return ctx.reply('You cannot upload to a folder you cannot access.');
       }
-      return promptForUpload(ctx, user.id, {
-        type: 'new',
-        folderId,
-      });
+      return promptForUpload(
+        ctx,
+        user.id,
+        {
+          type: 'new',
+          folderId,
+        },
+        backTarget ?? (folderId ? `lib:browse:${uploadTarget}` : 'lib:home'),
+      );
     }
     if (data.startsWith('lib:version:')) {
       if (!hasPermission(user.id, 'upload_resources'))
@@ -404,22 +466,38 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       if (!resource || resource.isDeleted || !canAccessResource(user.id, resource)) {
         return ctx.reply('This file is unavailable.');
       }
-      return promptForUpload(ctx, user.id, { type: 'version', resourceId });
+      return promptForUpload(
+        ctx,
+        user.id,
+        { type: 'version', resourceId },
+        `lib:resource:${resourceId.slice('resource:'.length)}|${getResourceBackCallback(ctx, user.id)}`,
+      );
     }
     if (data.startsWith('lib:folder-create:')) {
       if (!hasPermission(user.id, 'manage_folders'))
         return ctx.reply('You do not have permission to manage folders.');
-      const target = data.slice('lib:folder-create:'.length);
+      const [target, ...returnTargetParts] = data.slice('lib:folder-create:'.length).split('|');
       const parentId = target === 'root' ? null : folderIdFromToken(target);
       if (parentId && !canAccessFolder(user.id, parentId)) {
         return ctx.reply('You cannot create a folder inside a folder you cannot access.');
       }
-      return promptForText(ctx, { type: 'folder-create', parentId }, 'Send the new folder name.');
+      const returnTarget = returnTargetParts.length
+        ? returnTargetParts.join('|')
+        : `lib:browse:${target}`;
+      return promptForText(
+        ctx,
+        { type: 'folder-create', parentId },
+        'Send the new folder name.',
+        returnTarget,
+      );
     }
     if (data.startsWith('lib:folder-rename:')) {
       if (!hasPermission(user.id, 'manage_folders'))
         return ctx.reply('You do not have permission to manage folders.');
-      const folderId = folderIdFromToken(data.slice('lib:folder-rename:'.length));
+      const [folderToken, ...returnTargetParts] = data
+        .slice('lib:folder-rename:'.length)
+        .split('|');
+      const folderId = folderIdFromToken(folderToken);
       const folder = index.getFolder(folderId);
       if (!folder || folder.isDeleted || !canAccessFolder(user.id, folderId))
         return ctx.reply('That folder is no longer available.');
@@ -427,13 +505,22 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
         ctx,
         { type: 'folder-rename', folderId },
         `Send a new name for "${folder.name}".`,
+        returnTargetParts.length
+          ? `lib:folder:${folderToken}|${returnTargetParts.join('|')}`
+          : `lib:folder:${folderToken}`,
       );
     }
     if (data.startsWith('lib:folder:')) {
-      return showAdminFolder(ctx, folderIdFromToken(data.slice('lib:folder:'.length)));
+      const [folderToken, ...returnTargetParts] = data.slice('lib:folder:'.length).split('|');
+      return showAdminFolder(
+        ctx,
+        folderIdFromToken(folderToken),
+        returnTargetParts.length ? returnTargetParts.join('|') : undefined,
+      );
     }
     if (data.startsWith('lib:folder-move:')) {
-      const folderId = folderIdFromToken(data.slice('lib:folder-move:'.length));
+      const folderToken = data.slice('lib:folder-move:'.length).split('|', 1)[0];
+      const folderId = folderIdFromToken(folderToken);
       const folder = index.getFolder(folderId);
       if (
         !folder ||
@@ -442,9 +529,9 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
         !canAccessFolder(user.id, folderId)
       )
         return;
-      const folderToken = folder.id.slice('folder:'.length);
+      const activeFolderToken = folder.id.slice('folder:'.length);
       const keyboard = new InlineKeyboard()
-        .text('Root', `lib:folder-move-to:${folderToken}|root`)
+        .text('Root', `lib:folder-move-to:${activeFolderToken}|root`)
         .row();
       for (const target of index
         .getFolders()
@@ -455,20 +542,22 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
         keyboard
           .text(
             `📁 ${target.name}`.slice(0, 50),
-            `lib:folder-move-to:${folderToken}|${target.id.slice('folder:'.length)}`,
+            `lib:folder-move-to:${activeFolderToken}|${target.id.slice('folder:'.length)}`,
           )
           .row();
       }
-      keyboard.text('Cancel', `lib:folder:${folderToken}`);
+      keyboard.text('← Back', `lib:folder:${activeFolderToken}`);
       return renderScreen(ctx, `Move "${folder.name}" to:`, keyboard);
     }
     if (data.startsWith('lib:folder-move-to:')) {
       if (!hasPermission(user.id, 'manage_folders'))
         return ctx.reply('You do not have permission to move folders.');
-      const [folderId, target] = data.slice('lib:folder-move-to:'.length).split('|');
+      const [folderToken, target] = data.slice('lib:folder-move-to:'.length).split('|');
+      const folderId = folderToken;
       if (!folderId || !target) return;
       const sourceFolderId = folderIdFromToken(folderId);
       const targetFolderId = target === 'root' ? null : folderIdFromToken(target);
+      const returnTarget = getAdminFolderBackCallback(user.id, sourceFolderId);
       if (
         !canAccessFolder(user.id, sourceFolderId) ||
         (targetFolderId && !canAccessFolder(user.id, targetFolderId))
@@ -476,7 +565,7 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
         return ctx.reply('You cannot move folders you cannot access.');
       }
       await moveFolder(sourceFolderId, targetFolderId, user.id);
-      return showAdminFolder(ctx, folderIdFromToken(folderId));
+      return showAdminFolder(ctx, sourceFolderId, returnTarget);
     }
     if (data.startsWith('lib:folder-delete:')) {
       if (
@@ -485,12 +574,21 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       ) {
         return ctx.reply('You do not have permission to delete folders.');
       }
-      const folderId = folderIdFromToken(data.slice('lib:folder-delete:'.length));
+      const [folderToken, ...returnTargetParts] = data
+        .slice('lib:folder-delete:'.length)
+        .split('|');
+      const folderId = folderIdFromToken(folderToken);
       const folder = index.getFolder(folderId);
       if (!folder || folder.isDeleted || !canAccessFolder(user.id, folderId)) return;
       const keyboard = new InlineKeyboard()
-        .text('Confirm delete', `lib:folder-delete-confirm:${folderId}`)
-        .text('Cancel', `lib:folder:${folderId}`);
+        .text(
+          'Confirm delete',
+          `lib:folder-delete-confirm:${folderToken}|${returnTargetParts.join('|') || 'admin:folders'}`,
+        )
+        .text(
+          '← Back',
+          `lib:folder:${folderToken}|${returnTargetParts.join('|') || 'admin:folders'}`,
+        );
       return renderScreen(
         ctx,
         `Move "${folder.name}" and its contents to the recycle bin?`,
@@ -504,12 +602,16 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       ) {
         return ctx.reply('You do not have permission to delete folders.');
       }
-      const folderId = folderIdFromToken(data.slice('lib:folder-delete-confirm:'.length));
+      const [folderToken, ...returnTargetParts] = data
+        .slice('lib:folder-delete-confirm:'.length)
+        .split('|');
+      const folderId = folderIdFromToken(folderToken);
+      const returnTarget = returnTargetParts.join('|') || 'admin:folders';
       if (!canAccessFolder(user.id, folderId)) {
         return ctx.reply('You cannot delete a folder you cannot access.');
       }
       await deleteFolder(folderId, user.id);
-      return showAdminFolders(ctx);
+      return showBackTarget(ctx, returnTarget, () => showAdminFolders(ctx));
     }
     if (data.startsWith('lib:resource-rename:')) {
       if (!hasPermission(user.id, 'upload_resources'))
@@ -517,10 +619,12 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       const resourceId = resourceIdFromToken(data.slice('lib:resource-rename:'.length));
       const resource = getResource(resourceId);
       if (!resource || resource.isDeleted || !canAccessResource(user.id, resource)) return;
+      const returnTarget = getResourceBackCallback(ctx, user.id);
       return promptForText(
         ctx,
         { type: 'resource-rename', resourceId },
         `Send a new title for "${resource.title}".`,
+        `lib:resource:${resourceId.slice('resource:'.length)}|${returnTarget}`,
       );
     }
     if (data.startsWith('lib:resource-edit:')) {
@@ -535,6 +639,7 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
         });
       }
       const token = resource.id.slice('resource:'.length);
+      const returnTarget = getResourceBackCallback(ctx, user.id);
       const keyboard = new InlineKeyboard()
         .text('Title', `lib:resource-rename:${token}`)
         .text('Description', `lib:resource-description:${token}`)
@@ -542,7 +647,7 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
         .text('Tags', `lib:resource-tags:${token}`)
         .text('Category', `lib:resource-category:${token}`)
         .row()
-        .text('← File details', `lib:resource:${token}`);
+        .text('← File details', `lib:resource:${token}|${returnTarget}`);
       return renderScreen(ctx, `Edit metadata for "${resource.title}"`, keyboard);
     }
     if (data.startsWith('lib:resource-description:')) {
@@ -553,10 +658,12 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       if (!canAccessResourceId(user.id, resourceId)) {
         return ctx.reply('This file is unavailable.');
       }
+      const returnTarget = getResourceBackCallback(ctx, user.id);
       return promptForText(
         ctx,
         { type: 'resource-description', resourceId },
         'Send a description (up to 4000 characters), or send - to clear it.',
+        `lib:resource:${resourceId.slice('resource:'.length)}|${returnTarget}`,
       );
     }
     if (data.startsWith('lib:resource-tags:')) {
@@ -567,10 +674,12 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       if (!canAccessResourceId(user.id, resourceId)) {
         return ctx.reply('This file is unavailable.');
       }
+      const returnTarget = getResourceBackCallback(ctx, user.id);
       return promptForText(
         ctx,
         { type: 'resource-tags', resourceId },
         'Send comma-separated tags (up to 20, each up to 100 characters), or send - to clear them.',
+        `lib:resource:${resourceId.slice('resource:'.length)}|${returnTarget}`,
       );
     }
     if (data.startsWith('lib:resource-category:')) {
@@ -581,48 +690,61 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       if (!canAccessResourceId(user.id, resourceId)) {
         return ctx.reply('This file is unavailable.');
       }
+      const returnTarget = getResourceBackCallback(ctx, user.id);
       return promptForText(
         ctx,
         { type: 'resource-category', resourceId },
         'Send a category label (up to 100 characters), or send - to clear it.',
+        `lib:resource:${resourceId.slice('resource:'.length)}|${returnTarget}`,
       );
     }
     if (data.startsWith('lib:resource-delete:')) {
       if (!hasPermission(user.id, 'delete_resources'))
         return ctx.reply('You do not have permission to delete files.');
-      const resourceId = resourceIdFromToken(data.slice('lib:resource-delete:'.length));
+      const [resourceToken, ...returnTargetParts] = data
+        .slice('lib:resource-delete:'.length)
+        .split('|');
+      const resourceId = resourceIdFromToken(resourceToken);
       const resource = getResource(resourceId);
       if (!resource || resource.isDeleted || !canAccessResource(user.id, resource)) return;
+      const returnTarget = returnTargetParts.join('|') || getResourceBackCallback(ctx, user.id);
       const keyboard = new InlineKeyboard()
         .text(
           'Confirm delete',
           `lib:resource-delete-confirm:${resourceId.slice('resource:'.length)}`,
         )
-        .text('Cancel', `lib:resource:${resourceId}`);
+        .text('← Back', `lib:resource:${resourceId.slice('resource:'.length)}|${returnTarget}`);
       return renderScreen(ctx, `Move "${resource.title}" to the recycle bin?`, keyboard);
     }
     if (data.startsWith('lib:resource-delete-confirm:')) {
       if (!hasPermission(user.id, 'delete_resources'))
         return ctx.reply('You do not have permission to delete files.');
-      const resourceId = resourceIdFromToken(data.slice('lib:resource-delete-confirm:'.length));
+      const resourceToken = data.slice('lib:resource-delete-confirm:'.length);
+      const resourceId = resourceIdFromToken(resourceToken);
       const resource = getResource(resourceId);
       if (!resource || !canAccessResource(user.id, resource)) {
         return ctx.reply('This file is unavailable.');
       }
+      const returnTarget = getResourceBackCallback(ctx, user.id);
       await deleteResource(resourceId, user.id);
-      return showAdminResources(ctx);
+      return showBackTarget(ctx, returnTarget, () => showBrowse(ctx, resource.folderId));
     }
     if (data.startsWith('lib:trash-resource:')) {
       if (!hasPermission(user.id, 'delete_resources'))
         return ctx.reply('You do not have permission to manage the recycle bin.');
-      const resourceId = resourceIdFromToken(data.slice('lib:trash-resource:'.length));
+      const [resourceToken, pageText] = data.slice('lib:trash-resource:'.length).split(':');
+      const resourceId = resourceIdFromToken(resourceToken);
       const resource = getResource(resourceId);
       if (!resource?.isDeleted || !canAccessResource(user.id, resource)) return;
+      const page = Number(pageText || 0);
       const keyboard = new InlineKeyboard()
-        .text('♻️ Restore', `lib:restore-resource:${resourceId.slice('resource:'.length)}`)
-        .text('Delete permanently', `lib:purge-resource:${resourceId.slice('resource:'.length)}`)
+        .text('♻️ Restore', `lib:restore-resource:${resourceId.slice('resource:'.length)}:${page}`)
+        .text(
+          'Delete permanently',
+          `lib:purge-resource:${resourceId.slice('resource:'.length)}:${page}`,
+        )
         .row()
-        .text('← Recycle bin', 'admin:recycle');
+        .text('← Recycle bin', `admin:recycle:${page}`);
       return renderScreen(
         ctx,
         `📄 ${resource.title}\nDeleted ${resource.deletedAt || ''}`,
@@ -632,29 +754,32 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
     if (data.startsWith('lib:restore-resource:')) {
       if (!hasPermission(user.id, 'delete_resources'))
         return ctx.reply('You do not have permission to restore files.');
-      const resourceId = resourceIdFromToken(data.slice('lib:restore-resource:'.length));
+      const [resourceToken, pageText] = data.slice('lib:restore-resource:'.length).split(':');
+      const resourceId = resourceIdFromToken(resourceToken);
       const resource = getResource(resourceId);
       if (!resource || !canAccessResource(user.id, resource)) {
         return ctx.reply('This file is unavailable.');
       }
       await restoreResource(resourceId, user.id);
-      return showRecycleBin(ctx);
+      return showRecycleBin(ctx, Number(pageText || 0));
     }
     if (data.startsWith('lib:purge-resource:')) {
       if (!hasPermission(user.id, 'delete_resources'))
         return ctx.reply('You do not have permission to permanently delete files.');
-      const resourceId = resourceIdFromToken(data.slice('lib:purge-resource:'.length));
+      const [resourceToken, pageText] = data.slice('lib:purge-resource:'.length).split(':');
+      const resourceId = resourceIdFromToken(resourceToken);
       const resource = getResource(resourceId);
       if (!resource || !resource.isDeleted || !canAccessResource(user.id, resource)) {
         return ctx.reply('This file is unavailable.');
       }
+      const page = Number(pageText || 0);
       const keyboard = new InlineKeyboard()
         .text(
           'Confirm permanent delete',
-          `lib:purge-resource-confirm:${resourceId.slice('resource:'.length)}`,
+          `lib:purge-resource-confirm:${resourceId.slice('resource:'.length)}:${page}`,
         )
         .row()
-        .text('Cancel', `lib:trash-resource:${resourceId.slice('resource:'.length)}`);
+        .text('← Back', `lib:trash-resource:${resourceId.slice('resource:'.length)}:${page}`);
       return renderScreen(
         ctx,
         'Permanently delete this file and its versions? This cannot be undone.',
@@ -664,13 +789,14 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
     if (data.startsWith('lib:purge-resource-confirm:')) {
       if (!hasPermission(user.id, 'delete_resources'))
         return ctx.reply('You do not have permission to permanently delete files.');
-      const resourceId = resourceIdFromToken(data.slice('lib:purge-resource-confirm:'.length));
+      const [resourceToken, pageText] = data.slice('lib:purge-resource-confirm:'.length).split(':');
+      const resourceId = resourceIdFromToken(resourceToken);
       const resource = getResource(resourceId);
       if (!resource || !resource.isDeleted || !canAccessResource(user.id, resource)) {
         return ctx.reply('This file is unavailable.');
       }
       await permanentDeleteResource(resourceId, user.id);
-      return showRecycleBin(ctx);
+      return showRecycleBin(ctx, Number(pageText || 0));
     }
     if (data.startsWith('lib:trash-folder:')) {
       if (
@@ -679,14 +805,16 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       ) {
         return ctx.reply('You do not have permission to manage deleted folders.');
       }
-      const folderId = folderIdFromToken(data.slice('lib:trash-folder:'.length));
+      const [folderToken, pageText] = data.slice('lib:trash-folder:'.length).split(':');
+      const folderId = folderIdFromToken(folderToken);
       const folder = index.getFolder(folderId);
       if (!folder?.isDeleted || !canAccessFolder(user.id, folderId)) return;
+      const page = Number(pageText || 0);
       const keyboard = new InlineKeyboard()
-        .text('♻️ Restore tree', `lib:restore-folder:${folderId.slice('folder:'.length)}`)
-        .text('Delete permanently', `lib:purge-folder:${folderId.slice('folder:'.length)}`)
+        .text('♻️ Restore tree', `lib:restore-folder:${folderId.slice('folder:'.length)}:${page}`)
+        .text('Delete permanently', `lib:purge-folder:${folderId.slice('folder:'.length)}:${page}`)
         .row()
-        .text('← Recycle bin', 'admin:recycle');
+        .text('← Recycle bin', `admin:recycle:${page}`);
       return renderScreen(ctx, `📁 ${folder.name}\nDeleted ${folder.deletedAt || ''}`, keyboard);
     }
     if (data.startsWith('lib:restore-folder:')) {
@@ -696,12 +824,13 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       ) {
         return ctx.reply('You do not have permission to restore folders.');
       }
-      const folderId = folderIdFromToken(data.slice('lib:restore-folder:'.length));
+      const [folderToken, pageText] = data.slice('lib:restore-folder:'.length).split(':');
+      const folderId = folderIdFromToken(folderToken);
       if (!canAccessFolder(user.id, folderId)) {
         return ctx.reply('This folder is unavailable.');
       }
       await restoreFolder(folderId, user.id);
-      return showRecycleBin(ctx);
+      return showRecycleBin(ctx, Number(pageText || 0));
     }
     if (data.startsWith('lib:purge-folder:')) {
       if (
@@ -710,17 +839,21 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       ) {
         return ctx.reply('You do not have permission to permanently delete folders.');
       }
-      const folderId = folderIdFromToken(data.slice('lib:purge-folder:'.length));
+      const [folderToken, pageText] = data.slice('lib:purge-folder:'.length).split(':');
+      const folderId = folderIdFromToken(folderToken);
       if (!canAccessFolder(user.id, folderId)) {
         return ctx.reply('This folder is unavailable.');
       }
       const keyboard = new InlineKeyboard()
         .text(
           'Confirm permanent delete',
-          `lib:purge-folder-confirm:${folderId.slice('folder:'.length)}`,
+          `lib:purge-folder-confirm:${folderId.slice('folder:'.length)}:${Number(pageText || 0)}`,
         )
         .row()
-        .text('Cancel', `lib:trash-folder:${folderId.slice('folder:'.length)}`);
+        .text(
+          '← Back',
+          `lib:trash-folder:${folderId.slice('folder:'.length)}:${Number(pageText || 0)}`,
+        );
       return renderScreen(
         ctx,
         'Permanently delete this folder tree and all files in it? This cannot be undone.',
@@ -734,20 +867,23 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       ) {
         return ctx.reply('You do not have permission to permanently delete folders.');
       }
-      const folderId = folderIdFromToken(data.slice('lib:purge-folder-confirm:'.length));
+      const [folderToken, pageText] = data.slice('lib:purge-folder-confirm:'.length).split(':');
+      const folderId = folderIdFromToken(folderToken);
       if (!canAccessFolder(user.id, folderId)) {
         return ctx.reply('This folder is unavailable.');
       }
       await permanentDeleteFolder(folderId, user.id);
-      return showRecycleBin(ctx);
+      return showRecycleBin(ctx, Number(pageText || 0));
     }
     if (data.startsWith('lib:user:')) {
       if (!hasPermission(user.id, 'manage_users'))
         return ctx.reply('You do not have permission to manage users.');
-      return showAdminUser(ctx, Number(data.slice('lib:user:'.length)));
+      const [targetValue, ...returnTargetParts] = data.slice('lib:user:'.length).split('|');
+      return showAdminUser(ctx, Number(targetValue), returnTargetParts.join('|') || 'admin:users');
     }
     if (data.startsWith('lib:user-action:')) {
-      const [, , action, targetValue] = data.split(':');
+      const [actionData, ...returnTargetParts] = data.slice('lib:user-action:'.length).split('|');
+      const [action, targetValue] = actionData.split(':');
       const targetId = Number(targetValue);
       if (!Number.isSafeInteger(targetId)) return;
       if (user.id !== config.ownerId) return ctx.reply('Only the owner can change user roles.');
@@ -756,15 +892,23 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
       else if (action === 'suspend') await suspendUser(targetId, user.id);
       else if (action === 'block') await blockUser(targetId, user.id);
       else if (action === 'unblock') await unblockUser(targetId, user.id);
-      return showAdminUser(ctx, targetId);
+      return showAdminUser(ctx, targetId, returnTargetParts.join('|') || 'admin:users');
     }
     if (data.startsWith('lib:permissions:')) {
       if (user.id !== config.ownerId)
         return ctx.reply('Only the owner can manage admin permissions.');
-      return showAdminPermissions(ctx, Number(data.slice('lib:permissions:'.length)));
+      const [targetValue, ...returnTargetParts] = data.slice('lib:permissions:'.length).split('|');
+      return showAdminPermissions(
+        ctx,
+        Number(targetValue),
+        returnTargetParts.join('|') || 'admin:users',
+      );
     }
     if (data.startsWith('lib:permission:')) {
-      const [, , targetValue, permission] = data.split(':');
+      const [permissionData, ...returnTargetParts] = data
+        .slice('lib:permission:'.length)
+        .split('|');
+      const [targetValue, permission] = permissionData.split(':');
       const targetId = Number(targetValue);
       const target = getUserById(targetId);
       if (
@@ -773,11 +917,12 @@ export function registerStoreCallbacks(bot: Bot<Context>): void {
         !AVAILABLE_PERMISSIONS.includes(permission as (typeof AVAILABLE_PERMISSIONS)[number])
       )
         return;
-      const permissions = target.permissions.includes(permission)
-        ? target.permissions.filter((item) => item !== permission)
-        : [...target.permissions, permission];
-      await updateUserPermissions(targetId, permissions, user.id);
-      return showAdminPermissions(ctx, targetId);
+      await toggleUserPermission(
+        targetId,
+        permission as (typeof AVAILABLE_PERMISSIONS)[number],
+        user.id,
+      );
+      return showAdminPermissions(ctx, targetId, returnTargetParts.join('|') || 'admin:users');
     }
     if (data === 'lib:cancel') {
       textActionState.delete(user.id);

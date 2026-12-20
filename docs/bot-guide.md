@@ -233,7 +233,7 @@ permanently deleting it.
 
 Users with `view_audit_logs` can view recent activity recorded by MiniStore.
 Resource and folder operations, along with selected user-management
-operations, are recorded in the Management Channel. Notification delivery
+operations, are recorded in PostgreSQL. Notification delivery
 failures do not necessarily mean the underlying access decision was not saved;
 check the request list or user record.
 
@@ -242,7 +242,8 @@ check the request list or user record.
 The bot keeps an in-progress text prompt, selected upload folder, or
 version-upload action in process memory. Send `/cancel` or use the relevant
 Cancel button to clear an active action. Restarting the bot also clears these
-temporary actions. Saved resources and metadata remain in the channels.
+temporary actions. Saved files remain in the Storage Channel, and their
+metadata remains in PostgreSQL.
 
 Inline keyboards are rendered by Telegram clients, so button widths and
 alignment can vary. Use the provided **Menu**, **Back**, **Admin menu**, or

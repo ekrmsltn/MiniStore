@@ -1,127 +1,25 @@
 /**
- * Management Channel operations.
- * Handles sending, editing, deleting, and retrieving messages
- * in the Management Channel for persistent entity storage.
- *
+ * Read-only Management Channel history reader for one-time imports.
  */
 
-import { Api } from 'grammy';
 import { loadConfig } from '../config';
 import logger from '../logger';
-import { Entity, EntityType, isVisibility } from '../models';
-import { TelegramApiError } from '../errors';
-import {
-  checkChannelReadAccess,
-  deleteChannelMessage,
-  getChannelMessage,
-  iterateChannelHistory,
-} from './mtproto';
-import { assertBotCanPostInChannel } from './channel-access';
+import { Entity, isVisibility } from '../models';
+import { iterateChannelHistory } from './mtproto';
 
 const config = loadConfig();
-const api = new Api(config.botToken);
 
-/**
- * Send a new message to the Management Channel with entity JSON.
- * Returns the message ID for reference.
- */
-export async function sendEntity(entity: Entity): Promise<number> {
-  const json = JSON.stringify(entity);
-
-  // Check if JSON fits in Telegram's 4096 character limit
-  if (json.length > 4096) {
-    throw new Error(
-      `Entity JSON exceeds Telegram message limit (${json.length}/4096 chars). ` +
-        `Consider splitting metadata or truncating fields.`,
-    );
+function getManagementChannelId(): string {
+  if (!config.managementChannelId) {
+    throw new Error('MANAGEMENT_CHANNEL_ID is required only for the one-time database import');
   }
-
-  try {
-    const msg = await api.sendMessage(config.managementChannelId, json);
-    logger.info({
-      entityId: entity.id,
-      messageId: msg.message_id,
-      msg: 'Entity stored in Management Channel',
-    });
-    return msg.message_id;
-  } catch (err) {
-    logger.error({ err, entityId: entity.id, msg: 'Failed to send entity to Management Channel' });
-    throw new TelegramApiError(`Failed to store entity: ${(err as Error).message}`);
-  }
-}
-
-/**
- * Edit an existing message in the Management Channel.
- * Used to update entity records.
- */
-export async function editEntity(messageId: number, entity: Entity): Promise<boolean> {
-  const json = JSON.stringify(entity);
-
-  if (json.length > 4096) {
-    throw new Error(`Entity JSON exceeds Telegram message limit (${json.length}/4096 chars).`);
-  }
-
-  try {
-    await api.editMessageText(config.managementChannelId, messageId, json);
-    logger.info({ entityId: entity.id, messageId, msg: 'Entity updated in Management Channel' });
-    return true;
-  } catch (err) {
-    logger.error({
-      err,
-      entityId: entity.id,
-      messageId,
-      msg: 'Failed to edit entity in Management Channel',
-    });
-    throw new TelegramApiError(`Failed to update entity: ${(err as Error).message}`);
-  }
-}
-
-/**
- * Delete a message from the Management Channel.
- * Used for permanent deletion of entities.
- */
-export async function deleteEntity(messageId: number): Promise<boolean> {
-  try {
-    if (await api.deleteMessage(config.managementChannelId, messageId)) {
-      logger.info({ messageId, msg: 'Entity deleted from Management Channel' });
-      return true;
-    }
-  } catch {
-    // The authenticated owner account can still delete messages the Bot API cannot.
-  }
-
-  logger.warn({
-    messageId,
-    msg: 'Bot API could not delete the entity; trying the authenticated channel account',
-  });
-  try {
-    await deleteChannelMessage(config.managementChannelId, messageId);
-    logger.info({ messageId, msg: 'Entity deleted from Management Channel with MTProto' });
-    return true;
-  } catch {
-    logger.error({
-      messageId,
-      msg: 'Both Telegram deletion methods failed for the Management Channel entity',
-    });
-    throw new TelegramApiError(
-      'Could not delete the entity with either the Bot API or authenticated channel account',
-    );
-  }
-}
-
-/**
- * Get a message from the Management Channel by message ID.
- * Returns the parsed entity or null if not found.
- */
-export async function getEntity(messageId: number): Promise<Entity | null> {
-  const message = await getChannelMessage(config.managementChannelId, messageId);
-  if (!message?.message) return null;
-  return parseEntity(message.message, message.id);
+  return config.managementChannelId;
 }
 
 /**
  * Read records directly from Telegram history. The in-memory index is rebuilt
- * from these authoritative channel messages on each process start.
+ * from PostgreSQL on each process start. This is used only by the explicit
+ * one-time importer; the Management Channel is never written to.
  */
 export interface EntityRecord {
   entity: Entity;
@@ -269,7 +167,7 @@ function isEntityRecord(value: unknown): value is Entity {
 
 export async function* iterateEntityRecords(): AsyncGenerator<EntityRecord> {
   let count = 0;
-  for await (const message of iterateChannelHistory(config.managementChannelId)) {
+  for await (const message of iterateChannelHistory(getManagementChannelId())) {
     if (!message.message) continue;
     const entity = parseEntity(message.message, message.id);
     if (entity) {
@@ -286,46 +184,4 @@ export async function getAllEntityRecords(): Promise<EntityRecord[]> {
     records.push(record);
   }
   return records;
-}
-
-export async function getAllEntities(): Promise<Entity[]> {
-  return (await getAllEntityRecords()).map(({ entity }) => entity);
-}
-
-/**
- * Get messages of a specific type from the Management Channel.
- */
-export async function getEntitiesByType(type: EntityType): Promise<Entity[]> {
-  const all = await getAllEntities();
-  return all.filter((e) => e.type === type);
-}
-
-/**
- * Check if the Management Channel is accessible.
- */
-export async function checkChannel(): Promise<boolean> {
-  try {
-    await assertBotCanPostInChannel(api, config.managementChannelId);
-  } catch (err) {
-    logger.warn({
-      err,
-      channelId: config.managementChannelId,
-      accessLayer: 'Bot API',
-      msg: 'Bot API cannot post to the Management Channel',
-    });
-    return false;
-  }
-
-  try {
-    await checkChannelReadAccess(config.managementChannelId);
-    return true;
-  } catch (err) {
-    logger.warn({
-      err,
-      channelId: config.managementChannelId,
-      accessLayer: 'owner MTProto session',
-      msg: 'Owner session cannot read the Management Channel',
-    });
-    return false;
-  }
 }

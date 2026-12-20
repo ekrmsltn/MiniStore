@@ -9,6 +9,7 @@ import { loadConfig } from './config';
 import logger from './logger';
 
 let disconnectMtprotoClient: (() => Promise<void>) | undefined;
+let disconnectDatabase: (() => Promise<void>) | undefined;
 
 async function main() {
   const config = loadConfig();
@@ -24,22 +25,23 @@ async function main() {
   const [
     { app },
     { bot },
-    { checkChannel: checkManagementChannel },
     { checkChannel: checkStorageChannel },
     { initializeIndex, startConsistencyChecks },
     { retryUntilReady },
     { registerTelegramWebhook, setWebhookReady, telegramWebhookRouter },
     { validateBotApiToken },
+    database,
   ] = await Promise.all([
     import('./health.js'),
     import('./bot.js'),
-    import('./telegram/management.js'),
     import('./telegram/storage.js'),
     import('./telegram/index.js'),
     import('./startup.js'),
     import('./webhook.js'),
     import('./telegram/channel-access.js'),
+    import('./database/postgres.js'),
   ]);
+  disconnectDatabase = database.closeDatabase;
 
   let shutdownPromise: Promise<void> | undefined;
   let stopConsistencyChecks = () => {};
@@ -68,6 +70,7 @@ async function main() {
         );
       }
       tasks.push(disconnectMtproto());
+      tasks.push(database.closeDatabase());
 
       const results = await Promise.allSettled(tasks);
       for (const result of results) {
@@ -99,18 +102,18 @@ async function main() {
       await validateBotApiToken(bot.api);
       logger.info('✅ Telegram Bot API token validated');
 
-      const managementOk = await checkManagementChannel();
       const storageOk = await checkStorageChannel();
-      if (!managementOk || !storageOk) {
+      if (!storageOk) {
         logger.warn({
-          managementChannelReady: managementOk,
           storageChannelReady: storageOk,
-          msg: 'Telegram channel access checks failed; inspect the preceding access-layer warnings',
+          msg: 'Storage Channel access check failed; inspect the preceding access-layer warnings',
         });
         return false;
       }
+      await database.initializeDatabase();
+      logger.info('✅ PostgreSQL database is accessible');
       await initializeIndex();
-      logger.info('✅ Management and Storage Channels are accessible');
+      logger.info('✅ Storage Channel is accessible');
       logger.info('✅ Entity index initialized');
       return true;
     },
@@ -148,6 +151,14 @@ main().catch(async (err) => {
     logger.error({
       err: disconnectError,
       msg: 'Failed to disconnect MTProto during startup cleanup',
+    });
+  }
+  try {
+    await disconnectDatabase?.();
+  } catch (disconnectError) {
+    logger.error({
+      err: disconnectError,
+      msg: 'Failed to close PostgreSQL during startup cleanup',
     });
   }
   process.exitCode = 1;

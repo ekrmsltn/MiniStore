@@ -9,15 +9,49 @@ import { index } from '../telegram/index';
 import { loadConfig } from '../config';
 import logger from '../logger';
 import { NotFoundError, ForbiddenError } from '../errors';
-import { AVAILABLE_PERMISSIONS } from './permissions';
+import { AVAILABLE_PERMISSIONS, AdminPermission, hasPermission } from './permissions';
 
 const config = loadConfig();
-const accessRequestLocks = new Map<number, Promise<void>>();
+const userMutationLocks = new Map<number, Promise<void>>();
+
+async function withUserMutationLock<T>(
+  telegramId: number,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const previous = userMutationLocks.get(telegramId);
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  userMutationLocks.set(telegramId, current);
+  await previous;
+
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (userMutationLocks.get(telegramId) === current) {
+      userMutationLocks.delete(telegramId);
+    }
+  }
+}
+
+export async function withUploadAuthorization<T>(
+  telegramId: number,
+  operation: () => Promise<T>,
+): Promise<T> {
+  return withUserMutationLock(telegramId, async () => {
+    if (telegramId !== config.ownerId && !hasPermission(telegramId, 'upload_resources')) {
+      throw new ForbiddenError('Your active upload permission is required to save files');
+    }
+    return operation();
+  });
+}
 
 /**
  * Create a new user record or update existing one.
  */
-export async function createUser(
+async function createUserUnlocked(
   telegramId: number,
   username: string | null,
   firstName: string | null,
@@ -49,6 +83,17 @@ export async function createUser(
   return user;
 }
 
+export async function createUser(
+  telegramId: number,
+  username: string | null,
+  firstName: string | null,
+  lastName: string | null,
+): Promise<UserEntity> {
+  return withUserMutationLock(telegramId, () =>
+    createUserUnlocked(telegramId, username, firstName, lastName),
+  );
+}
+
 /**
  * Request access — transition user to pending status.
  */
@@ -58,19 +103,11 @@ export async function requestAccess(
   firstName: string | null,
   lastName: string | null,
 ): Promise<{ user: UserEntity; created: boolean }> {
-  const previous = accessRequestLocks.get(telegramId);
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  accessRequestLocks.set(telegramId, current);
-  await previous;
-
-  try {
+  return withUserMutationLock(telegramId, async () => {
     let user = index.getUserByTelegramId(telegramId);
 
     if (!user) {
-      user = await createUser(telegramId, username, firstName, lastName);
+      user = await createUserUnlocked(telegramId, username, firstName, lastName);
       await logAudit(telegramId, 'user.access_requested', user.id, {});
       logger.info({ userId: user.id, msg: 'Access requested' });
       return { user, created: true };
@@ -105,68 +142,67 @@ export async function requestAccess(
 
     logger.info({ userId: updated.id, msg: 'Access requested' });
     return { user: updated, created: true };
-  } finally {
-    release();
-    if (accessRequestLocks.get(telegramId) === current) {
-      accessRequestLocks.delete(telegramId);
-    }
-  }
+  });
 }
 
 /**
  * Approve a user's access request.
  */
 export async function approveUser(telegramId: number, actorId: number): Promise<UserEntity> {
-  const user = index.getUserByTelegramId(telegramId);
-  if (!user) {
-    throw new NotFoundError(`User ${telegramId} not found`);
-  }
+  return withUserMutationLock(telegramId, async () => {
+    const user = index.getUserByTelegramId(telegramId);
+    if (!user) {
+      throw new NotFoundError(`User ${telegramId} not found`);
+    }
 
-  if (user.role !== 'pending' && user.role !== 'rejected') {
-    throw new ForbiddenError(`User cannot be approved from current role: ${user.role}`);
-  }
+    if (user.role !== 'pending' && user.role !== 'rejected') {
+      throw new ForbiddenError(`User cannot be approved from current role: ${user.role}`);
+    }
 
-  const updated: UserEntity = {
-    ...user,
-    role: 'user',
-    status: 'active',
-    permissions: [],
-    updatedAt: new Date().toISOString(),
-  };
+    const updated: UserEntity = {
+      ...user,
+      role: 'user',
+      status: 'active',
+      permissions: [],
+      updatedAt: new Date().toISOString(),
+    };
 
-  await index.updateEntity(updated);
-  await logAudit(actorId, 'user.approved', updated.id, { previousRole: user.role });
+    await index.updateEntity(updated);
+    await logAudit(actorId, 'user.approved', updated.id, { previousRole: user.role });
 
-  logger.info({ userId: updated.id, actorId, msg: 'User approved' });
-  return updated;
+    logger.info({ userId: updated.id, actorId, msg: 'User approved' });
+    return updated;
+  });
 }
 
 /**
  * Reject a user's access request.
  */
 export async function rejectUser(telegramId: number, actorId: number): Promise<UserEntity> {
-  const user = index.getUserByTelegramId(telegramId);
-  if (!user) {
-    throw new NotFoundError(`User ${telegramId} not found`);
-  }
+  return withUserMutationLock(telegramId, async () => {
+    const user = index.getUserByTelegramId(telegramId);
+    if (!user) {
+      throw new NotFoundError(`User ${telegramId} not found`);
+    }
 
-  if (user.role !== 'pending') {
-    throw new ForbiddenError(`User is not pending (current role: ${user.role})`);
-  }
+    if (user.role !== 'pending') {
+      throw new ForbiddenError(`User is not pending (current role: ${user.role})`);
+    }
 
-  const updated: UserEntity = {
-    ...user,
-    role: 'rejected',
-    status: 'inactive',
-    permissions: [],
-    updatedAt: new Date().toISOString(),
-  };
+    const updated: UserEntity = {
+      ...user,
+      role: 'rejected',
+      status: 'inactive',
+      permissions: [],
+      updatedAt: new Date().toISOString(),
+    };
 
-  await index.updateEntity(updated);
-  await logAudit(actorId, 'user.rejected', updated.id, { previousRole: user.role });
+    await index.updateEntity(updated);
+    await logAudit(actorId, 'user.rejected', updated.id, { previousRole: user.role });
 
-  logger.info({ userId: updated.id, actorId, msg: 'User rejected' });
-  return updated;
+    logger.info({ userId: updated.id, actorId, msg: 'User rejected' });
+    return updated;
+  });
 }
 
 /**
@@ -177,52 +213,54 @@ export async function promoteUser(
   newRole: UserRole,
   actorId: number,
 ): Promise<UserEntity> {
-  const user = index.getUserByTelegramId(telegramId);
-  if (!user) {
-    throw new NotFoundError(`User ${telegramId} not found`);
-  }
+  return withUserMutationLock(telegramId, async () => {
+    const user = index.getUserByTelegramId(telegramId);
+    if (!user) {
+      throw new NotFoundError(`User ${telegramId} not found`);
+    }
 
-  if (newRole !== 'admin') {
-    throw new ForbiddenError('Promotion is only available for assigning the admin role');
-  }
-  if (actorId !== config.ownerId) {
-    throw new ForbiddenError('Only the owner can assign the admin role');
-  }
-  if (user.role !== 'user' || user.status !== 'active') {
-    throw new ForbiddenError('Only active users can be promoted to admin');
-  }
+    if (newRole !== 'admin') {
+      throw new ForbiddenError('Promotion is only available for assigning the admin role');
+    }
+    if (actorId !== config.ownerId) {
+      throw new ForbiddenError('Only the owner can assign the admin role');
+    }
+    if (user.role !== 'user' || user.status !== 'active') {
+      throw new ForbiddenError('Only active users can be promoted to admin');
+    }
 
-  // Role hierarchy check
-  const hierarchy: Record<UserRole, number> = {
-    blocked: 0,
-    suspended: 1,
-    rejected: 2,
-    pending: 3,
-    user: 4,
-    admin: 5,
-    owner: 6,
-  };
+    // Role hierarchy check
+    const hierarchy: Record<UserRole, number> = {
+      blocked: 0,
+      suspended: 1,
+      rejected: 2,
+      pending: 3,
+      user: 4,
+      admin: 5,
+      owner: 6,
+    };
 
-  if (hierarchy[newRole] <= hierarchy[user.role]) {
-    throw new ForbiddenError(`Cannot promote from ${user.role} to ${newRole}`);
-  }
+    if (hierarchy[newRole] <= hierarchy[user.role]) {
+      throw new ForbiddenError(`Cannot promote from ${user.role} to ${newRole}`);
+    }
 
-  const updated: UserEntity = {
-    ...user,
-    role: newRole,
-    status: 'active',
-    permissions: [],
-    updatedAt: new Date().toISOString(),
-  };
+    const updated: UserEntity = {
+      ...user,
+      role: newRole,
+      status: 'active',
+      permissions: [],
+      updatedAt: new Date().toISOString(),
+    };
 
-  await index.updateEntity(updated);
-  await logAudit(actorId, 'user.promoted', updated.id, {
-    previousRole: user.role,
-    newRole,
+    await index.updateEntity(updated);
+    await logAudit(actorId, 'user.promoted', updated.id, {
+      previousRole: user.role,
+      newRole,
+    });
+
+    logger.info({ userId: updated.id, actorId, newRole, msg: 'User promoted' });
+    return updated;
   });
-
-  logger.info({ userId: updated.id, actorId, newRole, msg: 'User promoted' });
-  return updated;
 }
 
 /**
@@ -233,53 +271,55 @@ export async function demoteUser(
   newRole: UserRole,
   actorId: number,
 ): Promise<UserEntity> {
-  const user = index.getUserByTelegramId(telegramId);
-  if (!user) {
-    throw new NotFoundError(`User ${telegramId} not found`);
-  }
+  return withUserMutationLock(telegramId, async () => {
+    const user = index.getUserByTelegramId(telegramId);
+    if (!user) {
+      throw new NotFoundError(`User ${telegramId} not found`);
+    }
 
-  if (newRole !== 'user' && newRole !== 'suspended' && newRole !== 'blocked') {
-    throw new ForbiddenError('Invalid user role transition');
-  }
+    if (newRole !== 'user' && newRole !== 'suspended' && newRole !== 'blocked') {
+      throw new ForbiddenError('Invalid user role transition');
+    }
 
-  // Cannot demote owner
-  if (user.telegramId === config.ownerId) {
-    throw new ForbiddenError('Cannot demote the owner');
-  }
-  if (actorId !== config.ownerId) {
-    throw new ForbiddenError('Only the owner can demote users');
-  }
+    // Cannot demote owner
+    if (user.telegramId === config.ownerId) {
+      throw new ForbiddenError('Cannot demote the owner');
+    }
+    if (actorId !== config.ownerId) {
+      throw new ForbiddenError('Only the owner can demote users');
+    }
 
-  const hierarchy: Record<UserRole, number> = {
-    blocked: 0,
-    suspended: 1,
-    rejected: 2,
-    pending: 3,
-    user: 4,
-    admin: 5,
-    owner: 6,
-  };
+    const hierarchy: Record<UserRole, number> = {
+      blocked: 0,
+      suspended: 1,
+      rejected: 2,
+      pending: 3,
+      user: 4,
+      admin: 5,
+      owner: 6,
+    };
 
-  if (hierarchy[newRole] >= hierarchy[user.role]) {
-    throw new ForbiddenError(`Cannot demote from ${user.role} to ${newRole}`);
-  }
+    if (hierarchy[newRole] >= hierarchy[user.role]) {
+      throw new ForbiddenError(`Cannot demote from ${user.role} to ${newRole}`);
+    }
 
-  const updated: UserEntity = {
-    ...user,
-    role: newRole,
-    status: newRole === 'suspended' ? 'suspended' : newRole === 'blocked' ? 'blocked' : 'active',
-    permissions: [],
-    updatedAt: new Date().toISOString(),
-  };
+    const updated: UserEntity = {
+      ...user,
+      role: newRole,
+      status: newRole === 'suspended' ? 'suspended' : newRole === 'blocked' ? 'blocked' : 'active',
+      permissions: [],
+      updatedAt: new Date().toISOString(),
+    };
 
-  await index.updateEntity(updated);
-  await logAudit(actorId, 'user.demoted', updated.id, {
-    previousRole: user.role,
-    newRole,
+    await index.updateEntity(updated);
+    await logAudit(actorId, 'user.demoted', updated.id, {
+      previousRole: user.role,
+      newRole,
+    });
+
+    logger.info({ userId: updated.id, actorId, newRole, msg: 'User demoted' });
+    return updated;
   });
-
-  logger.info({ userId: updated.id, actorId, newRole, msg: 'User demoted' });
-  return updated;
 }
 
 /**
@@ -306,48 +346,50 @@ export async function blockUser(telegramId: number, actorId: number): Promise<Us
  * Unblock/reactivate a user — restore them to their previous active role.
  */
 export async function unblockUser(telegramId: number, actorId: number): Promise<UserEntity> {
-  const user = index.getUserByTelegramId(telegramId);
-  if (!user) {
-    throw new NotFoundError(`User ${telegramId} not found`);
-  }
+  return withUserMutationLock(telegramId, async () => {
+    const user = index.getUserByTelegramId(telegramId);
+    if (!user) {
+      throw new NotFoundError(`User ${telegramId} not found`);
+    }
 
-  if (user.telegramId === config.ownerId) {
-    throw new ForbiddenError('Cannot modify the owner');
-  }
-  if (actorId !== config.ownerId) {
-    throw new ForbiddenError('Only the owner can reactivate users');
-  }
+    if (user.telegramId === config.ownerId) {
+      throw new ForbiddenError('Cannot modify the owner');
+    }
+    if (actorId !== config.ownerId) {
+      throw new ForbiddenError('Only the owner can reactivate users');
+    }
 
-  if (user.role !== 'suspended' && user.role !== 'blocked') {
-    throw new ForbiddenError(`User is not suspended or blocked (current role: ${user.role})`);
-  }
+    if (user.role !== 'suspended' && user.role !== 'blocked') {
+      throw new ForbiddenError(`User is not suspended or blocked (current role: ${user.role})`);
+    }
 
-  // Determine the role to restore: default to 'user'; admins should have been
-  // suspended while keeping the role info in metadata. For simplicity, restore to 'user'.
-  // If the admin needs admin rights back, use /promote explicitly.
-  const previousRole: UserRole = 'user';
-  const updated: UserEntity = {
-    ...user,
-    role: previousRole,
-    status: 'active',
-    permissions: [],
-    updatedAt: new Date().toISOString(),
-  };
+    // Determine the role to restore: default to 'user'; admins should have been
+    // suspended while keeping the role info in metadata. For simplicity, restore to 'user'.
+    // If the admin needs admin rights back, use /promote explicitly.
+    const previousRole: UserRole = 'user';
+    const updated: UserEntity = {
+      ...user,
+      role: previousRole,
+      status: 'active',
+      permissions: [],
+      updatedAt: new Date().toISOString(),
+    };
 
-  await index.updateEntity(updated);
-  await logAudit(actorId, 'user.unblocked', updated.id, {
-    previousRole: user.role,
-    restoredRole: previousRole,
+    await index.updateEntity(updated);
+    await logAudit(actorId, 'user.unblocked', updated.id, {
+      previousRole: user.role,
+      restoredRole: previousRole,
+    });
+
+    logger.info({ userId: updated.id, actorId, msg: 'User unblocked/reactivated' });
+    return updated;
   });
-
-  logger.info({ userId: updated.id, actorId, msg: 'User unblocked/reactivated' });
-  return updated;
 }
 
 /**
  * Update user permissions.
  */
-export async function updateUserPermissions(
+async function updateUserPermissionsUnlocked(
   telegramId: number,
   permissions: string[],
   actorId: number,
@@ -390,6 +432,30 @@ export async function updateUserPermissions(
   return updated;
 }
 
+export async function updateUserPermissions(
+  telegramId: number,
+  permissions: string[],
+  actorId: number,
+): Promise<UserEntity> {
+  return withUserMutationLock(telegramId, () =>
+    updateUserPermissionsUnlocked(telegramId, permissions, actorId),
+  );
+}
+
+export async function toggleUserPermission(
+  telegramId: number,
+  permission: AdminPermission,
+  actorId: number,
+): Promise<UserEntity> {
+  return withUserMutationLock(telegramId, async () => {
+    const user = index.getUserByTelegramId(telegramId);
+    const permissions = user?.permissions.includes(permission)
+      ? user.permissions.filter((item) => item !== permission)
+      : [...(user?.permissions ?? []), permission];
+    return updateUserPermissionsUnlocked(telegramId, permissions, actorId);
+  });
+}
+
 /**
  * Create an owner record directly, bypassing the access request flow.
  * Called when the owner sends /start for the first time.
@@ -400,54 +466,56 @@ export async function createOwnerRecord(
   firstName: string | null,
   lastName: string | null,
 ): Promise<UserEntity> {
-  const existing = index.getUserByTelegramId(telegramId);
-  if (existing) {
-    if (
-      existing.role === 'owner' &&
-      existing.status === 'active' &&
-      existing.permissions.length === 0 &&
-      existing.username === username &&
-      existing.firstName === firstName &&
-      existing.lastName === lastName
-    ) {
-      return existing;
+  return withUserMutationLock(telegramId, async () => {
+    const existing = index.getUserByTelegramId(telegramId);
+    if (existing) {
+      if (
+        existing.role === 'owner' &&
+        existing.status === 'active' &&
+        existing.permissions.length === 0 &&
+        existing.username === username &&
+        existing.firstName === firstName &&
+        existing.lastName === lastName
+      ) {
+        return existing;
+      }
+
+      const updated: UserEntity = {
+        ...existing,
+        role: 'owner',
+        status: 'active',
+        permissions: [],
+        username,
+        firstName,
+        lastName,
+        updatedAt: new Date().toISOString(),
+      };
+      await index.updateEntity(updated);
+      logger.info({ userId: updated.id, msg: 'Owner profile refreshed' });
+      return updated;
     }
 
-    const updated: UserEntity = {
-      ...existing,
-      role: 'owner',
-      status: 'active',
-      permissions: [],
+    const now = new Date().toISOString();
+    const user: UserEntity = {
+      type: 'user',
+      id: generateEntityId('user', telegramId) as `user:${number}`,
+      telegramId,
       username,
       firstName,
       lastName,
-      updatedAt: new Date().toISOString(),
+      role: 'owner',
+      status: 'active',
+      permissions: [],
+      favorites: [],
+      createdAt: now,
+      updatedAt: now,
     };
-    await index.updateEntity(updated);
-    logger.info({ userId: updated.id, msg: 'Owner profile refreshed' });
-    return updated;
-  }
 
-  const now = new Date().toISOString();
-  const user: UserEntity = {
-    type: 'user',
-    id: generateEntityId('user', telegramId) as `user:${number}`,
-    telegramId,
-    username,
-    firstName,
-    lastName,
-    role: 'owner',
-    status: 'active',
-    permissions: [],
-    favorites: [],
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  await index.saveEntity(user);
-  await logAudit(telegramId, 'owner.created', user.id, {});
-  logger.info({ userId: user.id, msg: 'Owner record created' });
-  return user;
+    await index.saveEntity(user);
+    await logAudit(telegramId, 'owner.created', user.id, {});
+    logger.info({ userId: user.id, msg: 'Owner record created' });
+    return user;
+  });
 }
 
 /**
@@ -505,42 +573,46 @@ export function isOwner(telegramId: number): boolean {
  * Add a favorite resource for a user.
  */
 export async function addFavorite(telegramId: number, resourceId: string): Promise<UserEntity> {
-  const user = index.getUserByTelegramId(telegramId);
-  if (!user) {
-    throw new NotFoundError(`User ${telegramId} not found`);
-  }
+  return withUserMutationLock(telegramId, async () => {
+    const user = index.getUserByTelegramId(telegramId);
+    if (!user) {
+      throw new NotFoundError(`User ${telegramId} not found`);
+    }
 
-  if (user.favorites.includes(resourceId)) {
-    return user;
-  }
+    if (user.favorites.includes(resourceId)) {
+      return user;
+    }
 
-  const updated: UserEntity = {
-    ...user,
-    favorites: [...user.favorites, resourceId],
-    updatedAt: new Date().toISOString(),
-  };
+    const updated: UserEntity = {
+      ...user,
+      favorites: [...user.favorites, resourceId],
+      updatedAt: new Date().toISOString(),
+    };
 
-  await index.updateEntity(updated);
-  return updated;
+    await index.updateEntity(updated);
+    return updated;
+  });
 }
 
 /**
  * Remove a favorite resource for a user.
  */
 export async function removeFavorite(telegramId: number, resourceId: string): Promise<UserEntity> {
-  const user = index.getUserByTelegramId(telegramId);
-  if (!user) {
-    throw new NotFoundError(`User ${telegramId} not found`);
-  }
+  return withUserMutationLock(telegramId, async () => {
+    const user = index.getUserByTelegramId(telegramId);
+    if (!user) {
+      throw new NotFoundError(`User ${telegramId} not found`);
+    }
 
-  const updated: UserEntity = {
-    ...user,
-    favorites: user.favorites.filter((id) => id !== resourceId),
-    updatedAt: new Date().toISOString(),
-  };
+    const updated: UserEntity = {
+      ...user,
+      favorites: user.favorites.filter((id) => id !== resourceId),
+      updatedAt: new Date().toISOString(),
+    };
 
-  await index.updateEntity(updated);
-  return updated;
+    await index.updateEntity(updated);
+    return updated;
+  });
 }
 
 /**

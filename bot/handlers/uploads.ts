@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { Bot, Context, InlineKeyboard } from 'grammy';
 import { loadConfig } from '../config';
+import { ConflictError, ForbiddenError, getSafeErrorMessage } from '../errors';
 import logger from '../logger';
 import { getUserById } from '../services/users';
 import {
@@ -18,6 +20,8 @@ import { hasPermission } from '../services/permissions';
 import { canAccessFolder, canAccessResource } from '../services/visibility';
 import type { Visibility } from '../models';
 import { getAllUsers } from '../services/users';
+import { textActionState } from './state';
+import { deactivateAssistantFlow } from './assistant-ui';
 
 export type UploadAction =
   { type: 'new'; folderId: string | null } | { type: 'version'; resourceId: string };
@@ -30,17 +34,56 @@ export const uploadSetupState = new Map<
   number,
   { folderId: string | null; userIds: Set<number> }
 >();
+const uploadBackTargets = new Map<number, string>();
 const UPLOAD_CUSTOM_PAGE_SIZE = 8;
+type UploadOperation = {
+  cancelled: boolean;
+  committing: boolean;
+  backTarget: string;
+  sessionId: string | undefined;
+};
+const inFlightUploads = new Map<number, Set<UploadOperation>>();
+const uploadSessionIds = new Map<number, string>();
+
+function createUploadSessionId(telegramId: number): string {
+  const sessionId = randomBytes(8).toString('hex');
+  uploadSessionIds.set(telegramId, sessionId);
+  return sessionId;
+}
+
+export function clearUploadState(telegramId: number, cancelInFlight = true): boolean {
+  const hadUploadState =
+    uploadFolderState.has(telegramId) ||
+    uploadVersionState.has(telegramId) ||
+    uploadVisibilityState.has(telegramId) ||
+    uploadSetupState.has(telegramId) ||
+    uploadSessionIds.has(telegramId);
+  uploadFolderState.delete(telegramId);
+  uploadVersionState.delete(telegramId);
+  uploadVisibilityState.delete(telegramId);
+  uploadSetupState.delete(telegramId);
+  uploadBackTargets.delete(telegramId);
+  uploadSessionIds.delete(telegramId);
+  if (cancelInFlight) {
+    for (const operation of inFlightUploads.get(telegramId) ?? []) {
+      if (!operation.committing) operation.cancelled = true;
+    }
+  }
+  return hadUploadState;
+}
 
 export async function promptForUpload(
   ctx: Context,
   telegramId: number,
   action: UploadAction,
+  backTarget = action.type === 'version'
+    ? `lib:resource:${action.resourceId.slice('resource:'.length)}`
+    : `lib:browse:${action.folderId?.slice('folder:'.length) || 'root'}`,
 ): Promise<void> {
-  uploadFolderState.delete(telegramId);
-  uploadVersionState.delete(telegramId);
-  uploadVisibilityState.delete(telegramId);
-  uploadSetupState.delete(telegramId);
+  await deactivateAssistantFlow(ctx, telegramId);
+  textActionState.delete(telegramId);
+  clearUploadState(telegramId);
+  uploadBackTargets.set(telegramId, backTarget);
 
   if (action.type === 'version') {
     const resource = index.getResource(action.resourceId);
@@ -50,10 +93,11 @@ export async function promptForUpload(
       });
       return;
     }
+    const sessionId = createUploadSessionId(telegramId);
     uploadVersionState.set(telegramId, resource.id);
     await ctx.reply(
       `Upload a new version of "${resource.title}". Send the replacement file or media.`,
-      { reply_markup: new InlineKeyboard().text('Cancel', 'upload:cancel') },
+      { reply_markup: new InlineKeyboard().text('← Back', `upload:cancel:${sessionId}`) },
     );
     return;
   }
@@ -65,17 +109,29 @@ export async function promptForUpload(
     return;
   }
 
+  const sessionId = createUploadSessionId(telegramId);
   uploadSetupState.set(telegramId, { folderId: action.folderId, userIds: new Set() });
-  await ctx.reply(
-    'Choose who can access the new file. A folder’s rules still apply and may further restrict access.',
-    {
-      reply_markup: new InlineKeyboard()
-        .text('🌐 Public', 'upload:visibility:public')
-        .text('🔒 Private', 'upload:visibility:private')
-        .row()
-        .text('👥 Customize', 'upload:visibility:custom'),
-    },
-  );
+  await showUploadVisibilityOptions(ctx, sessionId, false);
+}
+
+async function showUploadVisibilityOptions(
+  ctx: Context,
+  sessionId: string,
+  editMessage: boolean,
+): Promise<void> {
+  const text =
+    'Choose who can access the new file. A folder’s rules still apply and may further restrict access.';
+  const options = {
+    reply_markup: new InlineKeyboard()
+      .text('🌐 Public', `upload:visibility:public:${sessionId}`)
+      .text('🔒 Private', `upload:visibility:private:${sessionId}`)
+      .row()
+      .text('👥 Customize', `upload:visibility:custom:${sessionId}`)
+      .row()
+      .text('← Back', `upload:cancel:${sessionId}`),
+  };
+  if (editMessage) await ctx.editMessageText(text, options);
+  else await ctx.reply(text, options);
 }
 
 function getUploadCustomAccounts() {
@@ -99,6 +155,11 @@ async function showUploadCustomAccounts(
     return;
   }
   const accounts = getUploadCustomAccounts();
+  const sessionId = uploadSessionIds.get(telegramId);
+  if (!sessionId) {
+    await ctx.reply('Upload setup expired. Start again with /upload.');
+    return;
+  }
   const pageCount = Math.max(1, Math.ceil(accounts.length / UPLOAD_CUSTOM_PAGE_SIZE));
   const safePage = Math.min(Math.max(0, page), pageCount - 1);
   const keyboard = new InlineKeyboard();
@@ -113,14 +174,22 @@ async function showUploadCustomAccounts(
     keyboard
       .text(
         `${setup.userIds.has(account.telegramId) ? '✅' : '⬜'} ${name}`.slice(0, 55),
-        `upload:custom:toggle:${safePage}:${account.telegramId}`,
+        `upload:custom:toggle:${sessionId}:${safePage}:${account.telegramId}`,
       )
       .row();
   }
-  if (safePage > 0) keyboard.text('‹ Previous', `upload:custom:page:${safePage - 1}`);
-  if (safePage + 1 < pageCount) keyboard.text('Next ›', `upload:custom:page:${safePage + 1}`);
+  if (safePage > 0) {
+    keyboard.text('‹ Previous', `upload:custom:page:${sessionId}:${safePage - 1}`);
+  }
+  if (safePage + 1 < pageCount) {
+    keyboard.text('Next ›', `upload:custom:page:${sessionId}:${safePage + 1}`);
+  }
   if (safePage > 0 || safePage + 1 < pageCount) keyboard.row();
-  keyboard.text('Save selection', 'upload:custom:done').text('Cancel', 'upload:cancel');
+  keyboard
+    .text('Save selection', `upload:custom:done:${sessionId}`)
+    .text('← Back', `upload:visibility:back:${sessionId}`)
+    .row()
+    .text('Cancel upload', `upload:cancel:${sessionId}`);
   await ctx.editMessageText(
     `Select active approved accounts for the new file. The owner always has access.${pageCount > 1 ? ` · page ${safePage + 1}/${pageCount}` : ''}\nSelected: ${setup.userIds.size}`,
     { reply_markup: keyboard },
@@ -142,6 +211,11 @@ async function startNewUpload(
     await ctx.reply('You can no longer access the selected folder. Start again from the store.');
     return;
   }
+  const sessionId = uploadSessionIds.get(telegramId);
+  if (!sessionId) {
+    await ctx.reply('Upload setup expired. Start again with /upload.');
+    return;
+  }
   uploadFolderState.set(telegramId, setup.folderId);
   uploadVisibilityState.set(telegramId, visibility);
   uploadSetupState.delete(telegramId);
@@ -150,72 +224,104 @@ async function startNewUpload(
     `📤 Upload files to ${folderName} (${visibility.mode}). Send one or more Telegram-supported files or media, then tap Done.`,
     {
       reply_markup: new InlineKeyboard()
-        .text('✅ Done', 'upload:finish')
-        .text('Cancel', 'upload:cancel'),
+        .text('✅ Done', `upload:finish:${sessionId}`)
+        .text('Cancel', `upload:cancel:${sessionId}`),
     },
   );
 }
 
 const config = loadConfig();
 
+function hasCurrentUploadAuthorization(telegramId: number): boolean {
+  if (telegramId === config.ownerId) return true;
+  const user = getUserById(telegramId);
+  return user?.status === 'active' && hasPermission(telegramId, 'upload_resources');
+}
+
 export function registerUploadHandlers(bot: Bot<Context>): void {
-  bot.callbackQuery(/^upload:(finish|cancel)$/, async (ctx) => {
+  bot.callbackQuery(/^upload:(finish|cancel)(?::([a-f0-9]{16}))?$/, async (ctx) => {
     const userId = ctx.from.id;
     const action = ctx.match[1];
-    uploadFolderState.delete(userId);
-    uploadVersionState.delete(userId);
-    uploadVisibilityState.delete(userId);
-    uploadSetupState.delete(userId);
+    const sessionId = ctx.match[2];
+    if (!sessionId || uploadSessionIds.get(userId) !== sessionId) {
+      await ctx.answerCallbackQuery({ text: 'This upload session has expired.' });
+      return;
+    }
+    const commitInProgress =
+      action === 'cancel' &&
+      [...(inFlightUploads.get(userId) ?? [])].some(
+        (operation) => operation.sessionId === sessionId && operation.committing,
+      );
+    const backTarget = uploadBackTargets.get(userId) ?? 'lib:home';
+    clearUploadState(userId, action === 'cancel');
     await ctx.answerCallbackQuery();
     await ctx.editMessageText(
-      action === 'finish' ? '✅ Upload session finished.' : 'Upload session cancelled.',
-      { reply_markup: new InlineKeyboard().text('Open store', 'lib:home') },
+      action === 'finish'
+        ? '✅ Upload session finished.'
+        : commitInProgress
+          ? 'Upload session cancelled. A file already being saved will still finish.'
+          : 'Upload session cancelled.',
+      { reply_markup: new InlineKeyboard().text('← Back', backTarget) },
     );
   });
 
-  bot.callbackQuery(/^upload:visibility:(public|private|custom)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const userId = ctx.from.id;
-    const setup = uploadSetupState.get(userId);
-    if (!setup) return ctx.reply('Upload setup expired. Start again with /upload.');
-    const mode = ctx.match[1];
-    if (mode === 'custom') return showUploadCustomAccounts(ctx, userId, 0);
-    return startNewUpload(
-      ctx,
-      userId,
-      mode === 'public' ? { mode: 'public' } : { mode: 'private' },
-    );
-  });
-
-  bot.callbackQuery(/^upload:custom:(page|toggle|done)(?::(\d+))?(?::(\d+))?$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const userId = ctx.from.id;
-    const [, action, first, second] = ctx.match;
-    const setup = uploadSetupState.get(userId);
-    if (!setup) return ctx.reply('Upload setup expired. Start again with /upload.');
-    if (action === 'page') return showUploadCustomAccounts(ctx, userId, Number(first));
-    if (action === 'toggle') {
-      const page = Number(first);
-      const selectedId = Number(second);
-      const account = index.getUserByTelegramId(selectedId);
-      if (
-        !Number.isSafeInteger(page) ||
-        !Number.isSafeInteger(selectedId) ||
-        !account ||
-        account.status !== 'active' ||
-        (account.role !== 'user' && account.role !== 'admin')
-      ) {
-        return ctx.reply('Only active approved accounts can be selected.');
+  bot.callbackQuery(
+    /^upload:visibility:(public|private|custom|back)(?::([a-f0-9]{16}))?$/,
+    async (ctx) => {
+      await ctx.answerCallbackQuery();
+      const userId = ctx.from.id;
+      const sessionId = ctx.match[2];
+      if (!sessionId || uploadSessionIds.get(userId) !== sessionId) {
+        return ctx.reply('Upload setup expired. Start again with /upload.');
       }
-      if (setup.userIds.has(selectedId)) setup.userIds.delete(selectedId);
-      else if (setup.userIds.size < 200) setup.userIds.add(selectedId);
-      else return ctx.reply('A customized audience can contain at most 200 accounts.');
-      return showUploadCustomAccounts(ctx, userId, page);
-    }
-    if (action === 'done') {
-      return startNewUpload(ctx, userId, { mode: 'custom', userIds: [...setup.userIds] });
-    }
-  });
+      const setup = uploadSetupState.get(userId);
+      if (!setup) return ctx.reply('Upload setup expired. Start again with /upload.');
+      const mode = ctx.match[1];
+      if (mode === 'back') return showUploadVisibilityOptions(ctx, sessionId, true);
+      if (mode === 'custom') return showUploadCustomAccounts(ctx, userId, 0);
+      return startNewUpload(
+        ctx,
+        userId,
+        mode === 'public' ? { mode: 'public' } : { mode: 'private' },
+      );
+    },
+  );
+
+  bot.callbackQuery(
+    /^upload:custom:(page|toggle|done)(?::([a-f0-9]{16}))?(?::(\d+))?(?::(\d+))?$/,
+    async (ctx) => {
+      await ctx.answerCallbackQuery();
+      const userId = ctx.from.id;
+      const [, action, sessionId, first, second] = ctx.match;
+      if (uploadSessionIds.get(userId) !== sessionId) {
+        return ctx.reply('Upload setup expired. Start again with /upload.');
+      }
+      const setup = uploadSetupState.get(userId);
+      if (!setup) return ctx.reply('Upload setup expired. Start again with /upload.');
+      if (action === 'page') return showUploadCustomAccounts(ctx, userId, Number(first));
+      if (action === 'toggle') {
+        const page = Number(first);
+        const selectedId = Number(second);
+        const account = index.getUserByTelegramId(selectedId);
+        if (
+          !Number.isSafeInteger(page) ||
+          !Number.isSafeInteger(selectedId) ||
+          !account ||
+          account.status !== 'active' ||
+          (account.role !== 'user' && account.role !== 'admin')
+        ) {
+          return ctx.reply('Only active approved accounts can be selected.');
+        }
+        if (setup.userIds.has(selectedId)) setup.userIds.delete(selectedId);
+        else if (setup.userIds.size < 200) setup.userIds.add(selectedId);
+        else return ctx.reply('A customized audience can contain at most 200 accounts.');
+        return showUploadCustomAccounts(ctx, userId, page);
+      }
+      if (action === 'done') {
+        return startNewUpload(ctx, userId, { mode: 'custom', userIds: [...setup.userIds] });
+      }
+    },
+  );
 
   // ==================== FILE UPLOAD HANDLER ====================
 
@@ -325,15 +431,24 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
     const user = ctx.from;
     if (!user) return;
 
-    const existingUser = getUserById(user.id);
-    const isOwner = user.id === config.ownerId;
-    if (!isOwner && (!existingUser || !hasPermission(user.id, 'upload_resources'))) {
+    if (!hasCurrentUploadAuthorization(user.id)) {
       await ctx.reply('❌ You do not have permission to upload files.');
       return;
     }
 
+    const operation: UploadOperation = {
+      cancelled: false,
+      committing: false,
+      backTarget: uploadBackTargets.get(user.id) ?? 'lib:home',
+      sessionId: uploadSessionIds.get(user.id),
+    };
+    const userOperations = inFlightUploads.get(user.id) ?? new Set();
+    userOperations.add(operation);
+    inFlightUploads.set(user.id, userOperations);
+
     let uploadedFile: Awaited<ReturnType<typeof uploadTelegramMedia>> | undefined;
     let uploadCommitted = false;
+    let resourcePersistenceStarted = false;
     let versionResourceId: string | undefined;
     let uploadVisibility: Visibility | undefined;
     try {
@@ -346,7 +461,10 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
       versionResourceId = uploadVersionState.get(user.id);
       const hasUploadSession = uploadFolderState.has(user.id);
       uploadVisibility = uploadVisibilityState.get(user.id);
-      if (!versionResourceId && (!hasUploadSession || !uploadVisibility)) {
+      if (
+        (versionResourceId && !operation.sessionId) ||
+        (!versionResourceId && (!hasUploadSession || !uploadVisibility || !operation.sessionId))
+      ) {
         await ctx.reply(
           'Start an upload with /upload or the Upload button and choose its visibility first.',
         );
@@ -395,6 +513,10 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
           : 'Root';
 
       await ctx.reply(`📥 Received "${fileName}". Uploading to ${targetName}...`);
+      if (operation.cancelled) {
+        await ctx.reply('Upload was cancelled before it could be saved.');
+        return;
+      }
 
       const fileInfo = await uploadTelegramMedia(
         file.mediaKind,
@@ -404,7 +526,35 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
         fileType,
       );
       uploadedFile = fileInfo;
+      if (operation.cancelled) {
+        let cleanupSucceeded = true;
+        try {
+          await deleteFile(fileInfo.messageId);
+        } catch (cleanupError) {
+          cleanupSucceeded = false;
+          logger.error({
+            err: cleanupError,
+            userId: user.id,
+            messageId: fileInfo.messageId,
+            msg: 'Failed to remove a cancelled upload from the Storage Channel',
+          });
+        }
+        uploadedFile = undefined;
+        await ctx.reply(
+          cleanupSucceeded
+            ? 'Upload was cancelled before it could be saved.'
+            : 'Upload was cancelled, but its stored file could not be removed. Please contact an administrator.',
+        );
+        return;
+      }
+      if (!hasCurrentUploadAuthorization(user.id)) {
+        throw new ForbiddenError(
+          'Your active upload permission changed before the file could be saved.',
+        );
+      }
       if (versionResourceId) {
+        operation.committing = true;
+        resourcePersistenceStarted = true;
         const resource = await createResourceVersion(
           versionResourceId,
           {
@@ -417,12 +567,17 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
           user.id,
         );
         uploadCommitted = true;
-        uploadVersionState.delete(user.id);
-        uploadFolderState.delete(user.id);
-        await ctx.reply(`✅ Version ${resource.version} uploaded for "${resource.title}".`);
+        if (uploadSessionIds.get(user.id) === operation.sessionId) {
+          clearUploadState(user.id, false);
+        }
+        await ctx.reply(`✅ Version ${resource.version} uploaded for "${resource.title}".`, {
+          reply_markup: new InlineKeyboard().text('← Back', operation.backTarget),
+        });
         return;
       }
 
+      operation.committing = true;
+      resourcePersistenceStarted = true;
       const resource = await createResource(
         fileInfo.fileName || fileName,
         '',
@@ -441,18 +596,22 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
       const folderName = selectedFolderId
         ? index.getFolder(selectedFolderId)?.name || 'Unknown'
         : 'Root';
+      const sessionIsActive =
+        hasUploadSession &&
+        operation.sessionId !== undefined &&
+        uploadSessionIds.get(user.id) === operation.sessionId;
       await ctx.reply(
         `✅ File uploaded\n\n` +
           `📄 ${resource.fileName || resource.title}\n` +
           `📦 ${formatFileSize(fileInfo.fileSize || fileSize)}\n` +
           `📁 ${folderName}\n` +
           `🆔 ${resource.id}` +
-          (hasUploadSession ? '\n\nSend more files or tap Done to finish.' : ''),
-        hasUploadSession
+          (sessionIsActive ? '\n\nSend more files or tap Done to finish.' : ''),
+        sessionIsActive
           ? {
               reply_markup: new InlineKeyboard()
-                .text('✅ Done', 'upload:finish')
-                .text('Cancel', 'upload:cancel'),
+                .text('✅ Done', `upload:finish:${operation.sessionId}`)
+                .text('Cancel', `upload:cancel:${operation.sessionId}`),
             }
           : undefined,
       );
@@ -474,7 +633,7 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
                     version.storageFileId === uploadedFile?.fileId,
                 ),
           );
-        if (!linkedResource && !versionResourceId) {
+        if (!linkedResource && (!versionResourceId || !resourcePersistenceStarted)) {
           try {
             await deleteFile(uploadedFile.messageId);
           } catch (cleanupError) {
@@ -495,19 +654,26 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
         return;
       }
 
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes('already exists')) {
+      const message = getSafeErrorMessage(
+        err,
+        'The upload could not be completed. Please try again.',
+      );
+      if (err instanceof ConflictError) {
         await ctx.reply(`⚠️ ${message}`);
         return;
       }
-      await ctx.reply(`❌ Failed to upload the file: ${message}`);
+      await ctx.reply(`❌ ${message}`);
+    } finally {
+      const currentOperations = inFlightUploads.get(user.id);
+      currentOperations?.delete(operation);
+      if (currentOperations?.size === 0) inFlightUploads.delete(user.id);
     }
   }
 
   /**
    * Handle incoming Telegram files and media as stored documents.
    * The selected destination determines whether this upload creates or versions a resource.
-   * Without a pending action, new files are uploaded to root.
+   * Files are accepted only while a new-upload or version-upload action is active.
    */
   bot.on(
     [

@@ -1,13 +1,15 @@
+import type { AssistantIntent } from './router';
+
 export type ConversationMessage = { role: 'user' | 'assistant'; content: string };
 
 export interface AssistantContext {
   role: string;
   permissions: string[];
+  intent: AssistantIntent;
+  intentTarget: AssistantIntent;
   knowledge: string[];
   activity: Record<string, number>;
   currentResources?: {
-    activeCount: number;
-    matchCount: number;
     truncated: boolean;
     items: Array<{
       resourceId: string;

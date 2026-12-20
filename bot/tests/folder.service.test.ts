@@ -7,6 +7,24 @@ import {
   setupEnv,
 } from './helpers';
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function createFolderChain(prefix: string, deepestDepth: number) {
+  return Array.from({ length: deepestDepth + 1 }, (_, depth) =>
+    createMockFolder({
+      id: `folder:${prefix}-${depth}`,
+      name: `${prefix}-${depth}`,
+      parentId: depth === 0 ? null : `folder:${prefix}-${depth - 1}`,
+    }),
+  );
+}
+
 describe('Folder service', () => {
   let folders: ReturnType<typeof createMockFolder>[];
   let resources: ReturnType<typeof createMockResource>[];
@@ -19,6 +37,7 @@ describe('Folder service', () => {
     getUsers: ReturnType<typeof vi.fn>;
     getUserByTelegramId: ReturnType<typeof vi.fn>;
     updateEntity: ReturnType<typeof vi.fn>;
+    updateEntities: ReturnType<typeof vi.fn>;
     saveEntity: ReturnType<typeof vi.fn>;
     deleteEntity: ReturnType<typeof vi.fn>;
   };
@@ -46,6 +65,7 @@ describe('Folder service', () => {
       getUsers: vi.fn(() => users),
       getUserByTelegramId: vi.fn((id: number) => users.find((user) => user.telegramId === id)),
       updateEntity: vi.fn().mockResolvedValue(undefined),
+      updateEntities: vi.fn().mockResolvedValue(undefined),
       saveEntity: vi.fn().mockResolvedValue(1),
       deleteEntity: vi.fn().mockResolvedValue(undefined),
     };
@@ -66,7 +86,7 @@ describe('Folder service', () => {
 
     await deleteFolder('folder:root', 12345);
 
-    const deletedEntities = index.updateEntity.mock.calls.map(([entity]) => entity);
+    const deletedEntities = index.updateEntities.mock.calls[0][0];
     expect(deletedEntities.map((entity) => entity.id)).toEqual([
       'folder:child',
       'resource:file',
@@ -74,6 +94,17 @@ describe('Folder service', () => {
     ]);
     expect(new Set(deletedEntities.map((entity) => entity.deletedAt)).size).toBe(1);
     expect(deletedEntities.every((entity) => entity.isDeleted)).toBe(true);
+  });
+
+  it('does not partially soft-delete a folder tree when a descendant update fails', async () => {
+    index.updateEntities.mockRejectedValue(new Error('temporary database failure'));
+    const { deleteFolder } = await import('../services/folders');
+
+    await expect(deleteFolder('folder:root', 12345)).rejects.toThrow('temporary database failure');
+
+    expect(index.updateEntities).toHaveBeenCalledOnce();
+    expect(index.updateEntity).not.toHaveBeenCalled();
+    expect(folders.every((folder) => !folder.isDeleted)).toBe(true);
   });
 
   it('refuses a tree mutation when any contained resource is not accessible', async () => {
@@ -87,7 +118,7 @@ describe('Folder service', () => {
     await expect(deleteFolder('folder:root', 12345)).rejects.toThrow(
       'You cannot manage a folder tree containing files you cannot access',
     );
-    expect(index.updateEntity).not.toHaveBeenCalled();
+    expect(index.updateEntities).not.toHaveBeenCalled();
   });
 
   it('restores only the contents deleted with the folder tree', async () => {
@@ -136,12 +167,108 @@ describe('Folder service', () => {
     expect(created.name).toBe('Projects (1)');
   });
 
+  it('allows moving a subtree whose deepest descendant lands at the depth limit', async () => {
+    folders = [
+      ...createFolderChain('destination', 7),
+      createMockFolder({ id: 'folder:moving', name: 'Moving' }),
+      createMockFolder({ id: 'folder:moving-child', parentId: 'folder:moving' }),
+    ];
+    const { moveFolder } = await import('../services/folders');
+
+    const moved = await moveFolder('folder:moving', 'folder:destination-7', 12345);
+
+    expect(moved.parentId).toBe('folder:destination-7');
+    expect(index.updateEntity).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'folder:moving', parentId: 'folder:destination-7' }),
+    );
+  });
+
+  it('rejects moving a subtree when any descendant would exceed the depth limit', async () => {
+    folders = [
+      ...createFolderChain('destination', 8),
+      createMockFolder({ id: 'folder:moving', name: 'Moving' }),
+      createMockFolder({ id: 'folder:moving-child', parentId: 'folder:moving' }),
+    ];
+    const { moveFolder } = await import('../services/folders');
+
+    await expect(moveFolder('folder:moving', 'folder:destination-8', 12345)).rejects.toThrow(
+      'Maximum nesting depth of 10 reached',
+    );
+    expect(index.updateEntity).not.toHaveBeenCalled();
+  });
+
+  it('preserves both a folder rename and move when those operations overlap', async () => {
+    folders = [
+      createMockFolder({ id: 'folder:moving', name: 'Original' }),
+      createMockFolder({ id: 'folder:destination', name: 'Destination' }),
+    ];
+    const firstWriteStarted = deferred();
+    const releaseFirstWrite = deferred();
+    let writeCount = 0;
+    index.updateEntity.mockImplementation(async (entity: ReturnType<typeof createMockFolder>) => {
+      if (writeCount++ === 0) {
+        firstWriteStarted.resolve();
+        await releaseFirstWrite.promise;
+      }
+      folders = folders.map((folder) => (folder.id === entity.id ? entity : folder));
+    });
+    const { moveFolder, renameFolder } = await import('../services/folders');
+
+    const rename = renameFolder('folder:moving', 'Renamed', 12345);
+    await firstWriteStarted.promise;
+    const move = moveFolder('folder:moving', 'folder:destination', 12345);
+    await Promise.resolve();
+    releaseFirstWrite.resolve();
+    await Promise.all([rename, move]);
+
+    expect(index.getFolder('folder:moving')).toMatchObject({
+      name: 'Renamed',
+      parentId: 'folder:destination',
+    });
+  });
+
+  it('rejects opposing concurrent moves without creating a folder cycle', async () => {
+    folders = [
+      createMockFolder({ id: 'folder:a', name: 'A' }),
+      createMockFolder({ id: 'folder:b', name: 'B' }),
+    ];
+    const firstUpdateStarted = deferred();
+    const releaseFirstUpdate = deferred();
+    index.updateEntity.mockImplementation(async (entity: ReturnType<typeof createMockFolder>) => {
+      if (entity.id === 'folder:a') {
+        firstUpdateStarted.resolve();
+        await releaseFirstUpdate.promise;
+      }
+      folders = folders.map((folder) => (folder.id === entity.id ? entity : folder));
+    });
+    const { moveFolder } = await import('../services/folders');
+
+    const firstMove = moveFolder('folder:a', 'folder:b', 12345);
+    await firstUpdateStarted.promise;
+    const opposingMove = moveFolder('folder:b', 'folder:a', 12345);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    releaseFirstUpdate.resolve();
+    const results = await Promise.allSettled([firstMove, opposingMove]);
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    for (const folder of folders) {
+      const visited = new Set([folder.id]);
+      let parentId = folder.parentId;
+      while (parentId) {
+        expect(visited.has(parentId)).toBe(false);
+        visited.add(parentId);
+        parentId = index.getFolder(parentId)?.parentId ?? null;
+      }
+    }
+  });
+
   it('tags only active descendants in a folder deletion batch', async () => {
     resources = [{ ...resources[0], isDeleted: true, deletedAt: '2025-12-31T23:59:00.000Z' }];
     const { deleteFolder } = await import('../services/folders');
 
     const deletedRoot = await deleteFolder('folder:root', 12345);
-    const deletedEntities = index.updateEntity.mock.calls.map(([entity]) => entity);
+    const deletedEntities = index.updateEntities.mock.calls[0][0];
 
     expect(deletedRoot.deletionBatchId).toBeTruthy();
     expect(

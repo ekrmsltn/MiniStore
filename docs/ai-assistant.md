@@ -47,6 +47,20 @@ The model writes the answer using a pseudonymous `current_caller` reference;
 the bot resolves it locally. Questions about the assistant itself are answered
 as the MiniStore help assistant.
 
+To let the assistant direct users to human support, configure
+`OWNER_SUPPORT_BOT_USERNAME` with the public username of the separate
+MiniStore-Owner bot (with or without a leading `@`). When set, the assistant
+receives its `@username` and `https://t.me/username` link and can share it when
+a user asks to contact the owner or needs human help. This links to the support
+bot, not directly to an individual staff account. Requesters can start a
+private chat and send a text request; it is queued for authorized staff, who
+reply in that support-bot chat. The assistant should refer users there for a
+human review, an account-specific decision, or a question the approved
+MiniStore knowledge cannot answer. It must not claim staff are online or
+promise a response time. If unset, no support-bot contact is provided to the
+AI; the assistant must not invent one. The username is public contact
+information, not a bot token or other credential.
+
 For owner-only questions about user accounts, the bot can match an exact
 stored display name or public username locally. It masks matched names,
 usernames, and Telegram IDs before sending the question to the AI. The AI sees
@@ -84,14 +98,15 @@ usage.
 
 ## Resource search and delivery
 
-For a resource-related question, the bot reads the current active resource
+For an explicit catalog request or a clear follow-up to one, the bot reads the current active resource
 catalog that the current caller is authorized to access and ranks those
 records locally using terms from the question against titles, tags, filenames,
 descriptions, categories, file types, and folder paths. Matching is lexical;
-it is not vector search. Deleted resources and resources hidden by a folder
-or resource visibility rule are excluded, including from aggregate resource
+it is not vector search. Procedural questions about how to browse or search do
+not attach catalog records. Deleted resources and resources hidden by a folder
+or resource visibility rule are excluded, including from requested resource
 and download counts. Active folder counts are also limited to folders the
-caller can access. The catalog is refreshed for each question. At most
+caller can access. The catalog is refreshed for each catalog request. At most
 eight matches are sent to the model. Broad catalog questions use the eight
 most recently updated accessible records; use `/search` for the store's
 regular search flow.
@@ -133,11 +148,20 @@ MiniStore sends requests to the provider configured by the operator. Depending
 on the question and the caller's permissions, a request can contain:
 
 - The user's question and up to five recent question/answer pairs.
+- For an ambiguous request only, a separate intent-classification call gets
+  the identity-masked question, the most recent prior user question, and the
+  prior intent label. It receives no assistant answers, role, permission,
+  account, or catalog records and returns only a constrained intent, optional
+  resource search terms, and confidence. This extra provider call is part of
+  the same assistant request and does not use a second quota slot; the current
+  question may therefore be sent twice.
 - The caller's verified role and explicitly granted permissions.
-- Credential-free, role- and permission-scoped knowledge entries.
-- Permitted aggregate counts, such as active resources and folders. User and
-  pending-request counts are included only for callers with `manage_users`;
-  recent audit-event counts are included only for callers with
+- Credential-free, question-relevant knowledge entries selected after applying
+  the caller's role and permissions. Broad capability questions may include
+  broader guidance.
+- Aggregate metrics only when explicitly requested. Resource and folder counts
+  are limited to what the caller can access; user and pending-request counts
+  require `manage_users`, and recent audit-event counts require
   `view_audit_logs`.
 - For relevant questions, up to eight matching current resource records as
   described above.
@@ -145,13 +169,25 @@ on the question and the caller's permissions, a request can contain:
   account facts, as described above. A direct owner-identity question uses the
   same local resolution and does not send the owner's name or username.
 
-The assistant does not receive provider credentials in its prompt, `.env`
-contents, Telegram bot or user IDs, user profile names, usernames, Telegram
-IDs, raw audit records, or other users' individual
-activity, Telegram channel history, or source files. For owner-only account
+The model prompt does not contain provider credentials, `.env` contents,
+Telegram IDs, private user profile names or usernames, raw audit records, or
+other users' individual activity, Telegram channel history, or source files.
+The configured public support-bot username is the intentional exception and
+is included only as the human-support contact link. For owner-only account
 lookups, the prompt contains pseudonymous references and selected account
 facts, never actual profile identity values. Current assistant usage counts
-are not included in the prompt.
+are not included in the prompt. Known configured secrets and credential-shaped
+text are redacted before provider requests, and Telegram `@handles` in
+questions or conversation text are masked except for the configured public
+support-bot handle. The provider API key is used only for request
+authentication; it is not included in model message content.
+
+Clear questions are routed locally. A low-confidence or malformed classifier
+result is treated as unclear, so the assistant receives no catalog, account,
+or aggregate context and is instructed to ask one brief clarification. The
+bot asks a fixed, concise clarification without making a second provider call.
+The classifier cannot grant access: MiniStore independently scopes all
+retrieved data using the caller's current account and permissions.
 
 Questions and the listed context leave the MiniStore process and are subject
 to the configured provider's data handling, retention, and privacy policies.
@@ -173,10 +209,9 @@ conversation. Send `/cancel` to clear it immediately.
 
 Assistant usage is tracked separately from conversation content. Accepted
 request attempts count toward the quota even if the provider later fails.
-Usage timestamps are persisted as `assistant_usage` records in the private
-Management Channel so limits survive restarts; prompts and answers are not
-stored in those records. Keep Management Channel access restricted. Only the
-configured owner can view the all-account AI usage overview.
+Usage timestamps are persisted as `assistant_usage` records in PostgreSQL so
+limits survive restarts; prompts and answers are not stored in those records.
+Only the configured owner can view the all-account AI usage overview.
 
 ## Request limits and reliability
 
@@ -186,6 +221,8 @@ configured owner can view the all-account AI usage overview.
   requests for users, 100 for admins, unlimited for the configured owner. The
   full quota resets when that window ends.
 - Provider request timeout: 30 seconds.
+- Maximum provider response body: 1 MiB; larger responses are rejected while
+  reading the response.
 - Provider completion limit: 800 tokens; the returned answer is limited to
   3,800 characters before Telegram formatting.
 

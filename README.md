@@ -1,6 +1,6 @@
 # MiniStore
 
-MiniStore is a private Telegram bot for organizing and sharing files. Users browse, search, favorite, and download resources in Telegram. Authorized admins manage uploads, folders, users, and activity. Private Telegram channels store metadata and media; there is no web app or external database.
+MiniStore is a private Telegram bot for organizing and sharing files. Users browse, search, favorite, and download resources in Telegram. Authorized admins manage uploads, folders, users, and activity. PostgreSQL stores management data; the private Storage Channel continues to store original media.
 
 ## What it supports
 
@@ -29,19 +29,21 @@ MiniStore is a private Telegram bot for organizing and sharing files. Users brow
 
 ## First-time local setup
 
-Requirements: Node.js 22.12+, npm, a Telegram bot token, two private Telegram
-channels, and Telegram API credentials plus an authenticated owner session for
-MTProto channel reads.
+Requirements: Node.js 22.12+, npm, PostgreSQL, a Telegram bot token, a private
+Storage Channel, and Telegram API credentials plus an authenticated owner
+session for MTProto media access. The old Management Channel is only needed
+while importing existing data.
 
 Run these steps from the repository root. Create `.env` and set
-`BOT_TOKEN`, `API_ID`, `API_HASH`, `OWNER_ID`, both channel IDs, the public
-HTTPS `WEBHOOK_URL`, a random `WEBHOOK_SECRET`, and required AI provider
-settings (`AI_BASE_URL`, `API_KEY`, and `AI_MODEL`) first. The webhook URL
+`BOT_TOKEN`, `API_ID`, `API_HASH`, `OWNER_ID`, `STORAGE_CHANNEL_ID`, database
+settings, the public HTTPS `WEBHOOK_URL`, a random `WEBHOOK_SECRET`, and
+required AI provider settings (`AI_BASE_URL`, `API_KEY`, and `AI_MODEL`) first.
+The webhook URL
 must end in `/telegram/webhook`; see the
 [operations guide](./docs/operations.md#configuration-and-secrets).
 MiniStore commands, files, and assistant conversations are restricted to
 private chats with the bot. Add the bot as an administrator with permission to
-post in both channels, or make it the channel creator.
+post in the Storage Channel, or make it the channel creator.
 
 ```bash
 cp .env.example .env
@@ -75,6 +77,18 @@ After first-time setup, start the bot from the `bot/` directory:
 cd bot
 npm run dev
 ```
+
+If you use ngrok to expose your local bot to Telegram, run this command in a
+separate terminal:
+
+```bash
+ngrok http 3000
+```
+
+Set `WEBHOOK_URL` in the repository-root `.env` to the HTTPS forwarding address
+shown by ngrok, followed by `/telegram/webhook` (for example,
+`https://your-ngrok-address.ngrok-free.app/telegram/webhook`), then restart the
+bot. Keep ngrok running while you use the bot.
 
 The existing `TELEGRAM_USER_SESSION` is reused. Generate a new session only if
 the current one is revoked or you need to authenticate a different owner
@@ -167,8 +181,8 @@ docs/             Guides
 docker/           Docker deployment
 ```
 
-Startup waits for Telegram channel access, index recovery, and webhook registration
-before processing updates. While it retries temporary failures, `/health`
+Startup waits for Telegram and PostgreSQL readiness, index recovery, and
+webhook registration before processing updates. While it retries temporary failures, `/health`
 returns `503`; see the [operations guide](./docs/operations.md) for recovery
 steps.
 

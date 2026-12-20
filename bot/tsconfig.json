@@ -15,6 +15,6 @@
     "declarationMap": true,
     "sourceMap": true
   },
-  "include": ["*.ts", "services/**/*.ts", "telegram/**/*.ts"],
+  "include": ["*.ts", "database/**/*.ts", "services/**/*.ts", "telegram/**/*.ts"],
   "exclude": ["node_modules", "dist", "tests", "scripts"]
 }

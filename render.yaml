@@ -18,7 +18,11 @@ services:
         sync: false
       - key: STORAGE_CHANNEL_ID
         sync: false
-      - key: MANAGEMENT_CHANNEL_ID
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL
+        value: true
+      - key: NODE_EXTRA_CA_CERTS
         sync: false
       - key: OWNER_ID
         sync: false
