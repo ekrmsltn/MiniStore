@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { loadConfig } from '../../config';
+import { redactSensitiveText } from '../../logger';
 import type { UserEntity } from '../../models';
 import { index } from '../../telegram/index';
 import { AVAILABLE_PERMISSIONS } from '../permissions';
@@ -79,6 +80,15 @@ function escapeMarkdown(value: string): string {
   return value.replace(/[\\`*_{}[\]()#+.!|>~-]/g, '\\$&');
 }
 
+export function sanitizeAssistantText(text: string): string {
+  const supportBotUsername = config.ownerSupportBotUsername?.toLocaleLowerCase();
+  return redactSensitiveText(text).replace(
+    /(?<![\w.+-])@[A-Za-z][A-Za-z0-9_]{4,31}\b/g,
+    (username) =>
+      username.slice(1).toLocaleLowerCase() === supportBotUsername ? username : '[PRIVATE_USER]',
+  );
+}
+
 export function replaceUserIdentities(
   text: string,
   profiles: LocalUserProfile[],
@@ -99,8 +109,6 @@ export function replaceUserIdentities(
       candidates.set(key, references);
     }
   }
-  if (candidates.size === 0) return text;
-
   let redacted = text;
   const lowerText = text.toLocaleLowerCase();
   for (const [value, candidateReferences] of [...candidates.entries()].sort(
@@ -119,7 +127,7 @@ export function replaceUserIdentities(
       references.length > 0 ? references.join(' and ') : '[PRIVATE_USER]',
     );
   }
-  return redacted;
+  return sanitizeAssistantText(redacted);
 }
 
 function getLatestTurnReferences(previousMessages: ConversationMessage[]): Set<string> {

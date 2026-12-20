@@ -52,10 +52,14 @@ To let the assistant direct users to human support, configure
 MiniStore-Owner bot (with or without a leading `@`). When set, the assistant
 receives its `@username` and `https://t.me/username` link and can share it when
 a user asks to contact the owner or needs human help. This links to the support
-bot, not directly to an individual staff account, and does not promise an
-immediate response. If unset, no support-bot contact is provided to the AI;
-the assistant must not invent one. The username is public contact information,
-not a bot token or other credential.
+bot, not directly to an individual staff account. Requesters can start a
+private chat and send a text request; it is queued for authorized staff, who
+reply in that support-bot chat. The assistant should refer users there for a
+human review, an account-specific decision, or a question the approved
+MiniStore knowledge cannot answer. It must not claim staff are online or
+promise a response time. If unset, no support-bot contact is provided to the
+AI; the assistant must not invent one. The username is public contact
+information, not a bot token or other credential.
 
 For owner-only questions about user accounts, the bot can match an exact
 stored display name or public username locally. It masks matched names,
@@ -165,13 +169,18 @@ on the question and the caller's permissions, a request can contain:
   account facts, as described above. A direct owner-identity question uses the
   same local resolution and does not send the owner's name or username.
 
-The assistant does not receive provider credentials in its prompt, `.env`
-contents, Telegram bot or user IDs, user profile names, usernames, Telegram
-IDs, raw audit records, or other users' individual
-activity, Telegram channel history, or source files. For owner-only account
+The model prompt does not contain provider credentials, `.env` contents,
+Telegram IDs, private user profile names or usernames, raw audit records, or
+other users' individual activity, Telegram channel history, or source files.
+The configured public support-bot username is the intentional exception and
+is included only as the human-support contact link. For owner-only account
 lookups, the prompt contains pseudonymous references and selected account
 facts, never actual profile identity values. Current assistant usage counts
-are not included in the prompt.
+are not included in the prompt. Known configured secrets and credential-shaped
+text are redacted before provider requests, and Telegram `@handles` in
+questions or conversation text are masked except for the configured public
+support-bot handle. The provider API key is used only for request
+authentication; it is not included in model message content.
 
 Clear questions are routed locally. A low-confidence or malformed classifier
 result is treated as unclear, so the assistant receives no catalog, account,

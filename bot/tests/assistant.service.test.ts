@@ -1847,6 +1847,36 @@ describe('AI assistant service', () => {
     ]);
   });
 
+  it('explains the human support queue and sanitizes provider-bound user content', async () => {
+    setupEnv({ OWNER_SUPPORT_BOT_USERNAME: '@MiniStoreSupportBot' });
+    vi.resetModules();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'Use /store to browse.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(
+      user.telegramId,
+      'How do I browse? Contact @private_requester password=do-not-send-me API_KEY=test-secret-provider-key BOT_TOKEN=123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11 Telegram user ID: 987654321',
+    );
+
+    const requestBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+    const prompt = requestBody.messages[0].content as string;
+    const modelContent = requestBody.messages[1].content as string;
+
+    expect(prompt).toContain('queued for authorized staff');
+    expect(prompt).toContain('reply in that support-bot chat');
+    expect(prompt).toContain('@MiniStoreSupportBot');
+    expect(modelContent).toContain('[PRIVATE_USER]');
+    expect(modelContent).toContain('[REDACTED]');
+    expect(JSON.stringify(requestBody)).not.toContain('@private_requester');
+    expect(JSON.stringify(requestBody)).not.toContain('do-not-send-me');
+    expect(JSON.stringify(requestBody)).not.toContain('test-secret-provider-key');
+    expect(JSON.stringify(requestBody)).not.toContain('123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11');
+    expect(JSON.stringify(requestBody)).not.toContain('987654321');
+  });
+
   it('sends matching active resource details and IDs for internal resource matching', async () => {
     index.getResources.mockReturnValue([
       createMockResource({

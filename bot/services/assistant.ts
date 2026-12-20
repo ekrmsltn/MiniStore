@@ -11,6 +11,7 @@ import {
   getAssistantIdentityContext,
   replaceUserIdentities,
   restoreUserIdentities,
+  sanitizeAssistantText,
 } from './assistant/identity';
 import type { AssistantContext, ConversationMessage } from './assistant/types';
 import {
@@ -80,6 +81,8 @@ async function requestProvider(
   controller: AbortController,
 ): Promise<string> {
   const isAnthropic = config.aiApiFormat === 'anthropic';
+  const safeContent = sanitizeAssistantText(content);
+  const safePrompt = sanitizeAssistantText(prompt);
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     ...(isAnthropic
@@ -90,15 +93,15 @@ async function requestProvider(
     ? {
         model: config.aiModel,
         max_tokens: maxTokens,
-        system: prompt,
-        messages: [{ role: 'user', content }],
+        system: safePrompt,
+        messages: [{ role: 'user', content: safeContent }],
       }
     : {
         model: config.aiModel,
         max_tokens: maxTokens,
         messages: [
-          { role: 'system', content: prompt },
-          { role: 'user', content },
+          { role: 'system', content: safePrompt },
+          { role: 'user', content: safeContent },
         ],
       };
 
@@ -926,13 +929,14 @@ export async function askAssistantWithResources(
       );
     }
 
+    const sanitizedAnswer = sanitizeAssistantText(answer);
     const identitySafeAnswer = context.currentUsers
       ? replaceUserIdentities(
-          answer,
+          sanitizedAnswer,
           identityContext.profiles,
           new Set(context.currentUsers.items.map((profile) => profile.reference)),
         ).replace(/\[PRIVATE_USER\]/g, 'a user')
-      : answer;
+      : sanitizedAnswer;
     const reply = sanitizeAssistantAnswer(
       identitySafeAnswer,
       context.currentResources,
