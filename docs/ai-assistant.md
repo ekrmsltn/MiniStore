@@ -47,6 +47,16 @@ The model writes the answer using a pseudonymous `current_caller` reference;
 the bot resolves it locally. Questions about the assistant itself are answered
 as the MiniStore help assistant.
 
+To let the assistant direct users to human support, configure
+`OWNER_SUPPORT_BOT_USERNAME` with the public username of the separate
+MiniStore-Owner bot (with or without a leading `@`). When set, the assistant
+receives its `@username` and `https://t.me/username` link and can share it when
+a user asks to contact the owner or needs human help. This links to the support
+bot, not directly to an individual staff account, and does not promise an
+immediate response. If unset, no support-bot contact is provided to the AI;
+the assistant must not invent one. The username is public contact information,
+not a bot token or other credential.
+
 For owner-only questions about user accounts, the bot can match an exact
 stored display name or public username locally. It masks matched names,
 usernames, and Telegram IDs before sending the question to the AI. The AI sees

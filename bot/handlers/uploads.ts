@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Bot, Context, InlineKeyboard } from 'grammy';
 import { loadConfig } from '../config';
+import { ConflictError, ForbiddenError, getSafeErrorMessage } from '../errors';
 import logger from '../logger';
 import { getUserById } from '../services/users';
 import {
@@ -33,10 +34,12 @@ export const uploadSetupState = new Map<
   number,
   { folderId: string | null; userIds: Set<number> }
 >();
+const uploadBackTargets = new Map<number, string>();
 const UPLOAD_CUSTOM_PAGE_SIZE = 8;
 type UploadOperation = {
   cancelled: boolean;
   committing: boolean;
+  backTarget: string;
   sessionId: string | undefined;
 };
 const inFlightUploads = new Map<number, Set<UploadOperation>>();
@@ -59,6 +62,7 @@ export function clearUploadState(telegramId: number, cancelInFlight = true): boo
   uploadVersionState.delete(telegramId);
   uploadVisibilityState.delete(telegramId);
   uploadSetupState.delete(telegramId);
+  uploadBackTargets.delete(telegramId);
   uploadSessionIds.delete(telegramId);
   if (cancelInFlight) {
     for (const operation of inFlightUploads.get(telegramId) ?? []) {
@@ -72,10 +76,14 @@ export async function promptForUpload(
   ctx: Context,
   telegramId: number,
   action: UploadAction,
+  backTarget = action.type === 'version'
+    ? `lib:resource:${action.resourceId.slice('resource:'.length)}`
+    : `lib:browse:${action.folderId?.slice('folder:'.length) || 'root'}`,
 ): Promise<void> {
   await deactivateAssistantFlow(ctx, telegramId);
   textActionState.delete(telegramId);
   clearUploadState(telegramId);
+  uploadBackTargets.set(telegramId, backTarget);
 
   if (action.type === 'version') {
     const resource = index.getResource(action.resourceId);
@@ -89,7 +97,7 @@ export async function promptForUpload(
     uploadVersionState.set(telegramId, resource.id);
     await ctx.reply(
       `Upload a new version of "${resource.title}". Send the replacement file or media.`,
-      { reply_markup: new InlineKeyboard().text('Cancel', `upload:cancel:${sessionId}`) },
+      { reply_markup: new InlineKeyboard().text('← Back', `upload:cancel:${sessionId}`) },
     );
     return;
   }
@@ -103,16 +111,27 @@ export async function promptForUpload(
 
   const sessionId = createUploadSessionId(telegramId);
   uploadSetupState.set(telegramId, { folderId: action.folderId, userIds: new Set() });
-  await ctx.reply(
-    'Choose who can access the new file. A folder’s rules still apply and may further restrict access.',
-    {
-      reply_markup: new InlineKeyboard()
-        .text('🌐 Public', `upload:visibility:public:${sessionId}`)
-        .text('🔒 Private', `upload:visibility:private:${sessionId}`)
-        .row()
-        .text('👥 Customize', `upload:visibility:custom:${sessionId}`),
-    },
-  );
+  await showUploadVisibilityOptions(ctx, sessionId, false);
+}
+
+async function showUploadVisibilityOptions(
+  ctx: Context,
+  sessionId: string,
+  editMessage: boolean,
+): Promise<void> {
+  const text =
+    'Choose who can access the new file. A folder’s rules still apply and may further restrict access.';
+  const options = {
+    reply_markup: new InlineKeyboard()
+      .text('🌐 Public', `upload:visibility:public:${sessionId}`)
+      .text('🔒 Private', `upload:visibility:private:${sessionId}`)
+      .row()
+      .text('👥 Customize', `upload:visibility:custom:${sessionId}`)
+      .row()
+      .text('← Back', `upload:cancel:${sessionId}`),
+  };
+  if (editMessage) await ctx.editMessageText(text, options);
+  else await ctx.reply(text, options);
 }
 
 function getUploadCustomAccounts() {
@@ -168,7 +187,9 @@ async function showUploadCustomAccounts(
   if (safePage > 0 || safePage + 1 < pageCount) keyboard.row();
   keyboard
     .text('Save selection', `upload:custom:done:${sessionId}`)
-    .text('Cancel', `upload:cancel:${sessionId}`);
+    .text('← Back', `upload:visibility:back:${sessionId}`)
+    .row()
+    .text('Cancel upload', `upload:cancel:${sessionId}`);
   await ctx.editMessageText(
     `Select active approved accounts for the new file. The owner always has access.${pageCount > 1 ? ` · page ${safePage + 1}/${pageCount}` : ''}\nSelected: ${setup.userIds.size}`,
     { reply_markup: keyboard },
@@ -231,6 +252,7 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
       [...(inFlightUploads.get(userId) ?? [])].some(
         (operation) => operation.sessionId === sessionId && operation.committing,
       );
+    const backTarget = uploadBackTargets.get(userId) ?? 'lib:home';
     clearUploadState(userId, action === 'cancel');
     await ctx.answerCallbackQuery();
     await ctx.editMessageText(
@@ -239,12 +261,12 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
         : commitInProgress
           ? 'Upload session cancelled. A file already being saved will still finish.'
           : 'Upload session cancelled.',
-      { reply_markup: new InlineKeyboard().text('Open store', 'lib:home') },
+      { reply_markup: new InlineKeyboard().text('← Back', backTarget) },
     );
   });
 
   bot.callbackQuery(
-    /^upload:visibility:(public|private|custom)(?::([a-f0-9]{16}))?$/,
+    /^upload:visibility:(public|private|custom|back)(?::([a-f0-9]{16}))?$/,
     async (ctx) => {
       await ctx.answerCallbackQuery();
       const userId = ctx.from.id;
@@ -255,6 +277,7 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
       const setup = uploadSetupState.get(userId);
       if (!setup) return ctx.reply('Upload setup expired. Start again with /upload.');
       const mode = ctx.match[1];
+      if (mode === 'back') return showUploadVisibilityOptions(ctx, sessionId, true);
       if (mode === 'custom') return showUploadCustomAccounts(ctx, userId, 0);
       return startNewUpload(
         ctx,
@@ -416,6 +439,7 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
     const operation: UploadOperation = {
       cancelled: false,
       committing: false,
+      backTarget: uploadBackTargets.get(user.id) ?? 'lib:home',
       sessionId: uploadSessionIds.get(user.id),
     };
     const userOperations = inFlightUploads.get(user.id) ?? new Set();
@@ -524,7 +548,9 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
         return;
       }
       if (!hasCurrentUploadAuthorization(user.id)) {
-        throw new Error('Your active upload permission changed before the file could be saved.');
+        throw new ForbiddenError(
+          'Your active upload permission changed before the file could be saved.',
+        );
       }
       if (versionResourceId) {
         operation.committing = true;
@@ -544,7 +570,9 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
         if (uploadSessionIds.get(user.id) === operation.sessionId) {
           clearUploadState(user.id, false);
         }
-        await ctx.reply(`✅ Version ${resource.version} uploaded for "${resource.title}".`);
+        await ctx.reply(`✅ Version ${resource.version} uploaded for "${resource.title}".`, {
+          reply_markup: new InlineKeyboard().text('← Back', operation.backTarget),
+        });
         return;
       }
 
@@ -626,12 +654,15 @@ export function registerUploadHandlers(bot: Bot<Context>): void {
         return;
       }
 
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes('already exists')) {
+      const message = getSafeErrorMessage(
+        err,
+        'The upload could not be completed. Please try again.',
+      );
+      if (err instanceof ConflictError) {
         await ctx.reply(`⚠️ ${message}`);
         return;
       }
-      await ctx.reply(`❌ Failed to upload the file: ${message}`);
+      await ctx.reply(`❌ ${message}`);
     } finally {
       const currentOperations = inFlightUploads.get(user.id);
       currentOperations?.delete(operation);

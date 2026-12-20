@@ -20,10 +20,26 @@ import {
   routeAssistantIntentWithRules,
   type AssistantIntent,
 } from './assistant/router';
-export { formatAssistantResponse, prepareAssistantReply } from './assistant/formatting';
-import { extractAnswer, getEndpoint, systemPrompt } from './assistant/provider';
+import {
+  formatAssistantResponse as formatAssistantText,
+  prepareAssistantReply as prepareAssistantText,
+} from './assistant/formatting';
+import { extractAnswer, getEndpoint, getSystemPrompt } from './assistant/provider';
 
 const config = loadConfig();
+
+export function formatAssistantResponse(answer: string): string {
+  return formatAssistantText(answer, config.ownerSupportBotUsername);
+}
+
+export function prepareAssistantReply(
+  answer: string,
+  cancelHint: string,
+  forcePlainText = false,
+): ReturnType<typeof prepareAssistantText> {
+  return prepareAssistantText(answer, cancelHint, forcePlainText, config.ownerSupportBotUsername);
+}
+
 const MAX_QUESTION_LENGTH = 1_500;
 const MAX_ANSWER_LENGTH = 3_800;
 const MAX_PROVIDER_RESPONSE_BYTES = 1_048_576;
@@ -894,7 +910,12 @@ export async function askAssistantWithResources(
     const answer =
       routedIntent.intent === 'unclear'
         ? getAssistantClarification(question, conversation.lastIntent)
-        : await requestProvider(contextAndQuestion, systemPrompt, 800, controller);
+        : await requestProvider(
+            contextAndQuestion,
+            getSystemPrompt(config.ownerSupportBotUsername),
+            800,
+            controller,
+          );
 
     if (controller.signal.aborted) throw new AssistantCancelledError();
     const currentContext = getAssistantContext(telegramId).context;

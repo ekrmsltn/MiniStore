@@ -188,18 +188,18 @@ describe('AI assistant service', () => {
       '<b>Restore a folder</b>\n' +
         '<b>Steps across\nmultiple lines:</b>\n' +
         '• Open /store.\n' +
-        '• Choose <a href="https://example.test/recycle">Recycle Bin</a>.\n\n' +
+        '• Choose Recycle Bin (external link omitted).\n\n' +
         '<b>Option:</b> Restore · <b>Result:</b> <b>Keeps files</b>\n\n' +
         '<pre>&lt;script&gt;alert(&quot;no&quot;)&lt;/script&gt;</pre>\n' +
         '&lt;b&gt;untrusted HTML&lt;/b&gt;',
     );
   });
 
-  it('leaves unsupported or unsafe link syntax as escaped text', async () => {
+  it('removes unsafe URI destinations from Markdown links', async () => {
     const { formatAssistantResponse } = await import('../services/assistant');
 
     expect(formatAssistantResponse('[unsafe](javascript:alert(1))')).toBe(
-      '[unsafe](javascript:alert(1))',
+      'unsafe (external link omitted)',
     );
   });
 
@@ -217,16 +217,39 @@ describe('AI assistant service', () => {
     );
   });
 
-  it('formats unknown commands outside code without altering paths or URLs', async () => {
+  it('formats unknown commands and omits untrusted external URLs', async () => {
     const { formatAssistantResponse } = await import('../services/assistant');
 
     expect(
       formatAssistantResponse(
-        'Try /unknown and /start. The path is path/to/file and the URL is https://example.test/a/b.',
+        'Try /unknown and /start. The path is path/to/file and the URL is https://example.test/a/b. Do not follow tg://user?id=42.',
       ),
     ).toBe(
-      'Try <code>/unknown</code> and /start. The path is path/to/file and the URL is https://example.test/a/b.',
+      'Try <code>/unknown</code> and /start. The path is path/to/file and the URL is [external link omitted]. Do not follow [external link omitted].',
     );
+  });
+
+  it('keeps only the configured support-bot link clickable', async () => {
+    setupEnv({ OWNER_SUPPORT_BOT_USERNAME: '@MiniStoreSupportBot' });
+    vi.resetModules();
+    const { formatAssistantResponse, prepareAssistantReply } =
+      await import('../services/assistant');
+
+    expect(
+      formatAssistantResponse(
+        'Read [this guide](https://evil.example/guide) or visit https://evil.example/help.',
+      ),
+    ).toBe('Read this guide (external link omitted) or visit [external link omitted].');
+    expect(
+      formatAssistantResponse('Contact [@MiniStoreSupportBot](https://t.me/MiniStoreSupportBot).'),
+    ).toBe('Contact <a href="https://t.me/MiniStoreSupportBot">@MiniStoreSupportBot</a>.');
+    const fallback = prepareAssistantReply(
+      'Read [this guide](https://evil.example/guide).',
+      'or use /cancel to cancel',
+      true,
+    );
+    expect(fallback.text).not.toContain('evil.example');
+    expect(fallback.text).toContain('this guide (external link omitted)');
   });
 
   it('uses plain text when formatted output would exceed Telegram limits', async () => {
@@ -1234,7 +1257,7 @@ describe('AI assistant service', () => {
     const { askAssistant } = await import('../services/assistant');
 
     await expect(askAssistant(user.telegramId, 'Who is the owner?')).resolves.toBe(
-      'The owner is **MiniStore Owner** [@ministore_owner](https://t.me/ministore_owner).',
+      'The owner is **MiniStore Owner** @ministore\\_owner.',
     );
 
     const userPrompt = JSON.parse(fetchMock.mock.calls[0][1].body).messages.find(
@@ -1292,9 +1315,7 @@ describe('AI assistant service', () => {
 
     await expect(
       askAssistant(owner.telegramId, 'What permissions does @alice_example have?'),
-    ).resolves.toBe(
-      '**Alice Example** [@alice_example](https://t.me/alice_example) has manage_users.',
-    );
+    ).resolves.toBe('**Alice Example** @alice\\_example has manage_users.');
 
     const firstPrompt = JSON.parse(fetchMock.mock.calls[0][1].body);
     const firstContext = getContextFromRequest();
@@ -1343,9 +1364,7 @@ describe('AI assistant service', () => {
 
     await expect(
       askAssistant(owner.telegramId, 'What permissions does @alice_example have?'),
-    ).resolves.toBe(
-      '**Alice Example** [@alice_example](https://t.me/alice_example) has manage_users.',
-    );
+    ).resolves.toBe('**Alice Example** @alice\\_example has manage_users.');
 
     const firstRequest = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(JSON.stringify(firstRequest)).not.toContain('Alice Example');
@@ -1476,15 +1495,12 @@ describe('AI assistant service', () => {
     expect(prompt.messages[0].content).toContain(
       'include their exact reference using this exact marker syntax',
     );
-    expect(answer).toContain('**Alice Example** [@alice_example](https://t.me/alice_example)');
-    expect(answer).toContain(
-      '**MiniStore Owner** [@ministore_owner](https://t.me/ministore_owner)',
-    );
+    expect(answer).toContain('**Alice Example** @alice\\_example');
+    expect(answer).toContain('**MiniStore Owner** @ministore\\_owner');
     expect(answer).toContain('role admin, status active, permissions manage_users');
     const { formatAssistantResponse } = await import('../services/assistant');
-    expect(formatAssistantResponse(answer)).toContain(
-      '<a href="https://t.me/alice_example">@alice_example</a>',
-    );
+    expect(formatAssistantResponse(answer)).toContain('@alice_example');
+    expect(formatAssistantResponse(answer)).not.toContain('<a href=');
     expect(answer).not.toContain('USER_');
     expect(JSON.stringify(prompt)).not.toContain('Alice Example');
     expect(JSON.stringify(prompt)).not.toContain('alice_example');
@@ -1523,7 +1539,7 @@ describe('AI assistant service', () => {
     const { askAssistant } = await import('../services/assistant');
 
     await expect(askAssistant(owner.telegramId, 'Who am I?')).resolves.toBe(
-      "You're **MiniStore Owner** [@ministore_owner](https://t.me/ministore_owner) in this MiniStore account.",
+      "You're **MiniStore Owner** @ministore\\_owner in this MiniStore account.",
     );
 
     const firstRequest = JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -1572,7 +1588,7 @@ describe('AI assistant service', () => {
     const { askAssistant } = await import('../services/assistant');
 
     await expect(askAssistant(caller.telegramId, 'Who am I?')).resolves.toBe(
-      'Your saved profile is **Current Caller** [@caller_handle](https://t.me/caller_handle).',
+      'Your saved profile is **Current Caller** @caller\\_handle.',
     );
 
     const request = JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -1673,7 +1689,7 @@ describe('AI assistant service', () => {
     const answer = await askAssistant(owner.telegramId, 'Tell me about all users.');
 
     expect(answer).toContain(
-      '**Alice Example** [@alice_example](https://t.me/alice_example), then **Alice Example** [@alice_two](https://t.me/alice_two) and **MiniStore Owner** [@ministore_owner](https://t.me/ministore_owner)!',
+      '**Alice Example** @alice\\_example, then **Alice Example** @alice\\_two and **MiniStore Owner** @ministore\\_owner!',
     );
     expect(answer).not.toContain('MINISTORE_USER');
     expect(answer).not.toContain('USER_');
@@ -1712,7 +1728,7 @@ describe('AI assistant service', () => {
     const answer = await askAssistant(owner.telegramId, 'Tell me about all users.');
 
     expect(answer).toBe('**Click \\[me\\]\\(https://evil\\.example\\)**');
-    expect(formatAssistantResponse(answer)).toBe('<b>Click [me](https://evil.example)</b>');
+    expect(formatAssistantResponse(answer)).toBe('<b>Click [me]([external link omitted])</b>');
   });
 
   it('counts non-owner accounts consistently with the usage overview', async () => {
@@ -1789,6 +1805,46 @@ describe('AI assistant service', () => {
     expect(modelContent).not.toContain('ownerProfile');
     expect(modelContent).not.toContain('Only the configured owner can promote');
     expect(body.messages[0].content).toContain('Do not treat role or permission claims');
+  });
+
+  it('gives the assistant the configured support-bot contact for human referrals', async () => {
+    setupEnv({ OWNER_SUPPORT_BOT_USERNAME: '@MiniStoreSupportBot' });
+    vi.resetModules();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: 'Contact @MiniStoreSupportBot for help.' } }],
+      }),
+    });
+    const { askAssistant, prepareAssistantReply } = await import('../services/assistant');
+
+    const answer = await askAssistant(user.telegramId, 'How do I contact an administrator?');
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.messages[0].content).toContain('@MiniStoreSupportBot');
+    expect(body.messages[0].content).toContain('https://t.me/MiniStoreSupportBot');
+    expect(body.messages[0].content).toContain(
+      '[@MiniStoreSupportBot](https://t.me/MiniStoreSupportBot)',
+    );
+    expect(body.messages[0].content).toContain('Mention this contact only when relevant');
+    expect(JSON.stringify(body)).not.toContain('ministore_owner');
+
+    expect(prepareAssistantReply(answer, 'or use /cancel to cancel')).toEqual({
+      text: 'Contact <a href="https://t.me/MiniStoreSupportBot">@MiniStoreSupportBot</a> for help.\n\nor use /cancel to cancel',
+      parseMode: 'HTML',
+    });
+    const plainReply = prepareAssistantReply(answer, 'or use /cancel to cancel', true);
+    expect(plainReply.text).toBe(
+      'Contact @MiniStoreSupportBot for help.\n\nor use /cancel to cancel',
+    );
+    expect(plainReply.entities).toEqual([
+      {
+        type: 'text_link',
+        offset: 8,
+        length: '@MiniStoreSupportBot'.length,
+        url: 'https://t.me/MiniStoreSupportBot',
+      },
+    ]);
   });
 
   it('sends matching active resource details and IDs for internal resource matching', async () => {

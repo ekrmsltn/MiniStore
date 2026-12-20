@@ -1,4 +1,5 @@
 import { Bot, Context } from 'grammy';
+import { getSafeErrorMessage } from '../errors';
 import logger from '../logger';
 import { createFolder, renameFolder } from '../services/folders';
 import { updateResource } from '../services/resources';
@@ -12,7 +13,47 @@ import {
   getAssistantPromptMessageKey,
   textActionState,
 } from './state';
-import { showAdminFolder, showBrowse, showResource, showSearchResults } from './screens';
+import {
+  folderIdFromToken,
+  showAdminFolder,
+  showAdminFolders,
+  showBrowse,
+  showResource,
+  showSearchResults,
+} from './screens';
+
+async function showFolderCreateReturn(
+  ctx: Context,
+  parentId: string | null,
+  returnTarget?: string,
+): Promise<void> {
+  if (returnTarget?.startsWith('admin:folders')) {
+    return showAdminFolders(ctx, Number(returnTarget.split(':')[2] || 0));
+  }
+  if (returnTarget?.startsWith('lib:b:')) {
+    const [, , folderToken, pageText, sortText] = returnTarget.split(':');
+    return showBrowse(
+      ctx,
+      folderToken === 'root' ? null : folderIdFromToken(folderToken),
+      Number(pageText || 0),
+      sortText === 'r' ? 'recent' : 'name',
+    );
+  }
+  if (returnTarget?.startsWith('lib:browse:')) {
+    const folderToken = returnTarget.slice('lib:browse:'.length);
+    return showBrowse(ctx, folderToken === 'root' ? null : folderIdFromToken(folderToken));
+  }
+  if (returnTarget?.startsWith('lib:folder:')) {
+    const [folderTarget, ...backTargetParts] = returnTarget.split('|');
+    const folderToken = folderTarget.slice('lib:folder:'.length);
+    return showAdminFolder(
+      ctx,
+      folderIdFromToken(folderToken),
+      backTargetParts.join('|') || undefined,
+    );
+  }
+  return showBrowse(ctx, parentId);
+}
 
 export function registerTextActionHandlers(bot: Bot<Context>): void {
   bot.on('edited_message:text', async (ctx) => {
@@ -78,7 +119,7 @@ export function registerTextActionHandlers(bot: Bot<Context>): void {
           }
           const folder = await createFolder(value, action.parentId, telegramId);
           await ctx.reply(`✅ Created folder "${folder.name}".`);
-          return showBrowse(ctx, action.parentId);
+          return showFolderCreateReturn(ctx, action.parentId, action.returnTarget);
         }
         case 'folder-rename': {
           if (!hasPermission(telegramId, 'manage_folders')) {
@@ -158,8 +199,9 @@ export function registerTextActionHandlers(bot: Bot<Context>): void {
         action: action.type,
         msg: 'Bot text action failed',
       });
-      const message = error instanceof Error ? error.message : String(error);
-      await ctx.reply(`Could not complete that action: ${message}`);
+      await ctx.reply(
+        getSafeErrorMessage(error, 'Could not complete that action. Please try again.'),
+      );
     }
   });
 }

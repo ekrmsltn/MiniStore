@@ -227,6 +227,42 @@ describe('Folder service', () => {
     });
   });
 
+  it('rejects opposing concurrent moves without creating a folder cycle', async () => {
+    folders = [
+      createMockFolder({ id: 'folder:a', name: 'A' }),
+      createMockFolder({ id: 'folder:b', name: 'B' }),
+    ];
+    const firstUpdateStarted = deferred();
+    const releaseFirstUpdate = deferred();
+    index.updateEntity.mockImplementation(async (entity: ReturnType<typeof createMockFolder>) => {
+      if (entity.id === 'folder:a') {
+        firstUpdateStarted.resolve();
+        await releaseFirstUpdate.promise;
+      }
+      folders = folders.map((folder) => (folder.id === entity.id ? entity : folder));
+    });
+    const { moveFolder } = await import('../services/folders');
+
+    const firstMove = moveFolder('folder:a', 'folder:b', 12345);
+    await firstUpdateStarted.promise;
+    const opposingMove = moveFolder('folder:b', 'folder:a', 12345);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    releaseFirstUpdate.resolve();
+    const results = await Promise.allSettled([firstMove, opposingMove]);
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    for (const folder of folders) {
+      const visited = new Set([folder.id]);
+      let parentId = folder.parentId;
+      while (parentId) {
+        expect(visited.has(parentId)).toBe(false);
+        visited.add(parentId);
+        parentId = index.getFolder(parentId)?.parentId ?? null;
+      }
+    }
+  });
+
   it('tags only active descendants in a folder deletion batch', async () => {
     resources = [{ ...resources[0], isDeleted: true, deletedAt: '2025-12-31T23:59:00.000Z' }];
     const { deleteFolder } = await import('../services/folders');

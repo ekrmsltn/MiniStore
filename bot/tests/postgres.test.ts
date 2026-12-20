@@ -6,10 +6,15 @@ const mocks = vi.hoisted(() => ({
   query: vi.fn(),
   release: vi.fn(),
   end: vi.fn(),
+  poolConfig: undefined as unknown,
 }));
 
 vi.mock('pg', () => ({
   Pool: class {
+    constructor(config: unknown) {
+      mocks.poolConfig = config;
+    }
+
     connect = mocks.connect;
     query = mocks.query;
     end = mocks.end;
@@ -54,6 +59,25 @@ describe('PostgreSQL persistence', () => {
     );
     expect(JSON.parse(String(insertCall?.[1]?.[4]))).toEqual(resource);
     expect(resource.storageMessageId).toBe(42);
+  });
+
+  it('prevents DATABASE_URL SSL parameters from overriding strict TLS settings', async () => {
+    process.env.DATABASE_SSL = 'true';
+    process.env.DATABASE_URL =
+      'postgresql://ministore:test-password@localhost:5432/ministore_test?sslmode=disable&sslrootcert=%2Ftmp%2Funtrusted.crt&application_name=ministore-test';
+    vi.resetModules();
+
+    await import('../database/postgres');
+
+    const config = mocks.poolConfig as {
+      connectionString: string;
+      ssl: { rejectUnauthorized: boolean };
+    };
+    expect(config.ssl).toEqual({ rejectUnauthorized: true });
+    expect(config.connectionString).not.toMatch(/ssl(?:mode|rootcert)/i);
+    expect(new URL(config.connectionString).searchParams.get('application_name')).toBe(
+      'ministore-test',
+    );
   });
 
   it('imports all entities in one transaction without modifying the source', async () => {

@@ -1,7 +1,7 @@
 export type TextAction =
   | { type: 'search' }
   | { type: 'assistant-question' }
-  | { type: 'folder-create'; parentId: string | null }
+  | { type: 'folder-create'; parentId: string | null; returnTarget?: string }
   | { type: 'folder-rename'; folderId: string }
   | { type: 'resource-rename'; resourceId: string }
   | { type: 'resource-description'; resourceId: string }

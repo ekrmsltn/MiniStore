@@ -43,6 +43,7 @@ export interface AppConfig {
   databasePassword: string | null;
   databaseSsl: boolean;
   ownerId: number;
+  ownerSupportBotUsername: string | null;
   port: number;
   nodeEnv: string;
   aiBaseUrl: string | null;
@@ -102,6 +103,16 @@ function privateChannelIdEnv(key: string): string {
   return value;
 }
 
+function optionalTelegramBotUsernameEnv(key: string): string | null {
+  const value = process.env[key]?.trim();
+  if (!value) return null;
+  const username = value.startsWith('@') ? value.slice(1) : value;
+  if (!/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(username)) {
+    throw new Error(`${key} must be a valid Telegram username, with or without a leading "@"`);
+  }
+  return username;
+}
+
 export function loadConfig(
   options: {
     requireTelegramUserSession?: boolean;
@@ -131,6 +142,7 @@ export function loadConfig(
     'DATABASE_SSL',
     (process.env.NODE_ENV ?? 'development') === 'production',
   );
+  const ownerSupportBotUsername = optionalTelegramBotUsernameEnv('OWNER_SUPPORT_BOT_USERNAME');
   const rawManagementChannelId = process.env.MANAGEMENT_CHANNEL_ID?.trim();
   const managementChannelId = rawManagementChannelId
     ? privateChannelIdEnv('MANAGEMENT_CHANNEL_ID')
@@ -240,6 +252,7 @@ export function loadConfig(
     databasePassword,
     databaseSsl,
     ownerId: positiveIntegerEnv('OWNER_ID'),
+    ownerSupportBotUsername,
     port: optionalNumberEnv('PORT', 3000),
     nodeEnv: optionalEnv('NODE_ENV', 'development'),
     aiBaseUrl,

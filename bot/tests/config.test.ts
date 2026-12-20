@@ -25,8 +25,29 @@ describe('Configuration', () => {
       expect(config.port).toBe(3000);
       expect(config.nodeEnv).toBe('test');
       expect(config.telegramUserSession).toBe('test-telegram-user-session');
+      expect(config.ownerSupportBotUsername).toBeNull();
       expect(config.databasePort).toBe(5433);
-      expect(config.databaseUrl).toBe('postgresql://ministore:test-password@localhost:5432/ministore_test');
+      expect(config.databaseUrl).toBe(
+        'postgresql://ministore:test-password@localhost:5432/ministore_test',
+      );
+    });
+
+    it('loads the optional support-bot username and removes a leading @', async () => {
+      process.env.OWNER_SUPPORT_BOT_USERNAME = '@MiniStoreSupportBot';
+      vi.resetModules();
+      const { loadConfig } = await import('../config');
+
+      expect(loadConfig().ownerSupportBotUsername).toBe('MiniStoreSupportBot');
+    });
+
+    it('rejects malformed support-bot usernames', async () => {
+      process.env.OWNER_SUPPORT_BOT_USERNAME = 'https://t.me/MiniStoreSupportBot';
+      vi.resetModules();
+      const { loadConfig } = await import('../config');
+
+      expect(() => loadConfig()).toThrow(
+        'OWNER_SUPPORT_BOT_USERNAME must be a valid Telegram username, with or without a leading "@"',
+      );
     });
 
     it('accepts discrete PostgreSQL settings instead of a connection URL', async () => {

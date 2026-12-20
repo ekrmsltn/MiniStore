@@ -269,9 +269,7 @@ export function restoreUserIdentities(
     (_marker, reference: string) => {
       const profile = profilesByReference.get(reference.toUpperCase());
       if (!profile) return '';
-      const username = profile.username
-        ? ` [@${profile.username.slice(1)}](https://t.me/${profile.username.slice(1)})`
-        : '';
+      const username = profile.username ? ` @${escapeMarkdown(profile.username.slice(1))}` : '';
       return profile.displayName
         ? `**${escapeMarkdown(profile.displayName)}**${username}`
         : username.trim() || 'an account';

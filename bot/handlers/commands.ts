@@ -230,7 +230,7 @@ export function registerCommandHandlers(bot: Bot<Context>): void {
     if (!telegramId || !hasPermission(telegramId, 'upload_resources')) {
       return ctx.reply('You do not have permission to upload files.');
     }
-    await promptForUpload(ctx, telegramId, { type: 'new', folderId: null });
+    await promptForUpload(ctx, telegramId, { type: 'new', folderId: null }, 'lib:home');
   });
 
   bot.command('cancel', async (ctx) => {

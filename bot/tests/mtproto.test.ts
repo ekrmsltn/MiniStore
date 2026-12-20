@@ -58,6 +58,29 @@ describe('MTProto channel reader', () => {
     clientMocks.getMe.mockResolvedValue({ id: 2 });
 
     await expect(getMtprotoClient()).rejects.toThrow('does not match OWNER_ID');
+    expect(clientMocks.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('disconnects when the authorization check fails unexpectedly', async () => {
+    process.env.TELEGRAM_USER_SESSION = 'valid-session';
+    const { getMtprotoClient } = await import('../telegram/mtproto');
+    clientMocks.checkAuthorization.mockRejectedValue(new Error('Authorization request failed'));
+
+    await expect(getMtprotoClient()).rejects.toThrow(
+      'Could not connect the authenticated channel reader',
+    );
+    expect(clientMocks.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('disconnects when getMe fails during initialization', async () => {
+    process.env.TELEGRAM_USER_SESSION = 'valid-session';
+    const { getMtprotoClient } = await import('../telegram/mtproto');
+    clientMocks.getMe.mockRejectedValue(new Error('Identity request failed'));
+
+    await expect(getMtprotoClient()).rejects.toThrow(
+      'Could not connect the authenticated channel reader',
+    );
+    expect(clientMocks.disconnect).toHaveBeenCalledOnce();
   });
 
   it('reads channel history in oldest-first order with bounded request pacing', async () => {

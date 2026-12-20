@@ -64,3 +64,7 @@ export class TelegramApiError extends AppError {
     this.name = 'TelegramApiError';
   }
 }
+
+export function getSafeErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof AppError && error.isOperational ? error.message : fallback;
+}

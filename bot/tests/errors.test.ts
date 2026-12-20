@@ -13,6 +13,7 @@ import {
   ConflictError,
   RateLimitError,
   TelegramApiError,
+  getSafeErrorMessage,
 } from '../errors';
 
 describe('Custom Error Classes', () => {
@@ -127,6 +128,20 @@ describe('Custom Error Classes', () => {
     it('should support custom status code', () => {
       const err = new TelegramApiError('Not found', 404);
       expect(err.statusCode).toBe(404);
+    });
+  });
+
+  describe('getSafeErrorMessage', () => {
+    it('returns operational application messages and hides unexpected details', () => {
+      expect(
+        getSafeErrorMessage(new ValidationError('Folder name is required'), 'Try again.'),
+      ).toBe('Folder name is required');
+      expect(getSafeErrorMessage(new Error('database password: private-value'), 'Try again.')).toBe(
+        'Try again.',
+      );
+      expect(
+        getSafeErrorMessage(new TelegramApiError('private provider response'), 'Try again.'),
+      ).toBe('Try again.');
     });
   });
 });

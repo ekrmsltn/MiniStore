@@ -1,4 +1,5 @@
 import { Bot, Context } from 'grammy';
+import { getSafeErrorMessage } from '../../errors';
 import { approveUser, rejectUser } from '../../services/users';
 import { notifyUserOfAccessDecision } from '../../services/notifications';
 import { hasPermission } from '../../services/permissions';
@@ -16,11 +17,17 @@ export function registerAdminCallbacks(bot: Bot<Context>): void {
       if (!isAdminUser(user.id) || !hasPermission(user.id, 'manage_users')) {
         return ctx.reply('❌ You do not have permission to manage access requests.');
       }
-      const approved = callbackData.startsWith('approve:');
-      const telegramId = Number(callbackData.substring(approved ? 8 : 7));
+      const [decision, ...returnTargetParts] = callbackData.split('|');
+      const [decisionType, targetIdText, pageText] = decision.split(':');
+      const approved = decisionType === 'approve';
+      const telegramId = Number(targetIdText);
       if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
         return ctx.reply('Invalid access request.');
       }
+      const requestedReturnTarget = returnTargetParts.join('|');
+      const returnTarget = /^admin:(requests|users)(?::\d+)?$/.test(requestedReturnTarget)
+        ? requestedReturnTarget
+        : `admin:requests:${Number(pageText || 0)}`;
       await prepareForNavigation(ctx, user.id);
 
       let updated;
@@ -30,7 +37,9 @@ export function registerAdminCallbacks(bot: Bot<Context>): void {
           : await rejectUser(telegramId, user.id);
       } catch (err) {
         logger.warn({ err, actorId: user.id, targetId: telegramId, msg: 'Access decision failed' });
-        await ctx.reply(`Could not process this request: ${(err as Error).message}`);
+        await ctx.reply(
+          getSafeErrorMessage(err, 'Could not process this request. Please try again.'),
+        );
         return;
       }
 
@@ -44,7 +53,14 @@ export function registerAdminCallbacks(bot: Bot<Context>): void {
         await ctx.editMessageText(decisionMessage, {
           reply_markup: {
             inline_keyboard: [
-              [{ text: 'View remaining requests', callback_data: 'admin:requests' }],
+              [
+                {
+                  text: returnTarget.startsWith('admin:requests')
+                    ? 'View remaining requests'
+                    : 'Back to users',
+                  callback_data: returnTarget,
+                },
+              ],
             ],
           },
         });

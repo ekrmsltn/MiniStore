@@ -15,9 +15,20 @@ import type {
 } from '../models';
 
 const config = loadConfig();
+
+function getDatabaseUrlWithoutSslOverrides(connectionString: string): string {
+  const url = new URL(connectionString);
+  for (const key of [...url.searchParams.keys()]) {
+    if (key.toLowerCase().startsWith('ssl') || key.toLowerCase() === 'uselibpqcompat') {
+      url.searchParams.delete(key);
+    }
+  }
+  return url.toString();
+}
+
 const poolConfig: PoolConfig = config.databaseUrl
   ? {
-      connectionString: config.databaseUrl,
+      connectionString: getDatabaseUrlWithoutSslOverrides(config.databaseUrl),
       ssl: config.databaseSsl ? { rejectUnauthorized: true } : false,
     }
   : {

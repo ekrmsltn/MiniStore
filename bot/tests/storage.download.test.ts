@@ -11,6 +11,9 @@ describe('Storage file downloads', () => {
   const getChannelMessage = vi.fn();
   const getMtprotoClient = vi.fn();
   const fetchMock = vi.fn();
+  const loggerInfo = vi.fn();
+  const loggerError = vi.fn();
+  const loggerWarn = vi.fn();
 
   beforeEach(() => {
     setupEnv();
@@ -24,6 +27,9 @@ describe('Storage file downloads', () => {
     getChannelMessage.mockReset();
     getMtprotoClient.mockReset();
     fetchMock.mockReset();
+    loggerInfo.mockReset();
+    loggerError.mockReset();
+    loggerWarn.mockReset();
     vi.stubGlobal('fetch', fetchMock);
     vi.doMock('grammy', () => ({
       Api: class {
@@ -41,6 +47,9 @@ describe('Storage file downloads', () => {
       getChannelMessage,
       getMtprotoClient,
       hasChannelMessage: vi.fn(),
+    }));
+    vi.doMock('../logger', () => ({
+      default: { info: loggerInfo, error: loggerError, warn: loggerWarn },
     }));
   });
 
@@ -86,6 +95,47 @@ describe('Storage file downloads', () => {
       disable_notification: true,
     });
     expect(sendDocument).not.toHaveBeenCalled();
+    expect(loggerInfo).toHaveBeenCalledWith(
+      expect.not.objectContaining({ fileName: expect.anything() }),
+    );
+  });
+
+  it('does not put uploaded filenames in success or failure log fields', async () => {
+    sendDocument.mockResolvedValue({
+      message_id: 90,
+      document: { file_id: 'stored-document-id', file_name: 'private-report.pdf', file_size: 2048 },
+    });
+    sendPhoto.mockResolvedValue({
+      message_id: 89,
+      photo: [{ file_id: 'stored-photo-id', file_size: 2048 }],
+    });
+    const { uploadFile, uploadTelegramMedia } = await import('../telegram/storage');
+
+    await uploadFile({} as never, 'private-report.pdf', 1024);
+    await uploadTelegramMedia(
+      'photo',
+      'incoming-file-id',
+      'private-report.pdf',
+      1024,
+      'image/jpeg',
+    );
+    sendDocument.mockRejectedValue(new Error('Telegram upload failed'));
+    await expect(uploadFile({} as never, 'private-report.pdf', 1024)).rejects.toThrow(
+      'Failed to upload file',
+    );
+    sendPhoto.mockRejectedValue(new Error('Telegram upload failed'));
+    await expect(
+      uploadTelegramMedia('photo', 'incoming-file-id', 'private-report.pdf', 1024, 'image/jpeg'),
+    ).rejects.toThrow('Failed to upload file');
+
+    expect(loggerInfo).toHaveBeenCalledTimes(2);
+    expect(loggerError).toHaveBeenCalledTimes(2);
+    for (const [fields] of [...loggerInfo.mock.calls, ...loggerError.mock.calls]) {
+      expect(fields).not.toHaveProperty('fileName');
+    }
+    expect(JSON.stringify([loggerInfo.mock.calls, loggerError.mock.calls])).not.toContain(
+      'private-report.pdf',
+    );
   });
 
   it('downloads files unsupported by the Bot API through the authenticated channel reader', async () => {

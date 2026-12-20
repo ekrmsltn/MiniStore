@@ -19,6 +19,26 @@ import {
 
 const MAX_NESTING_DEPTH = 10;
 const folderMutationLocks = new Map<string, Promise<void>>();
+let folderHierarchyMutationLock: Promise<void> | undefined;
+
+async function withFolderHierarchyMutationLock<T>(operation: () => Promise<T>): Promise<T> {
+  const previous = folderHierarchyMutationLock;
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  folderHierarchyMutationLock = current;
+  await previous;
+
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (folderHierarchyMutationLock === current) {
+      folderHierarchyMutationLock = undefined;
+    }
+  }
+}
 
 async function withFolderMutationLock<T>(
   folderId: string,
@@ -119,36 +139,38 @@ export async function createFolder(
     }
   }
 
-  return withDirectoryLock(parentId, async () => {
-    validateParentFolder(parentId);
-    if (parentId && !canAccessFolder(creatorId, parentId)) {
-      throw new ForbiddenError('You cannot create a folder inside a folder you cannot access');
-    }
-    const now = new Date().toISOString();
-    const folderId = generateEntityId('folder', crypto.randomBytes(8).toString('hex'));
+  return withFolderHierarchyMutationLock(() =>
+    withDirectoryLock(parentId, async () => {
+      validateParentFolder(parentId);
+      if (parentId && !canAccessFolder(creatorId, parentId)) {
+        throw new ForbiddenError('You cannot create a folder inside a folder you cannot access');
+      }
+      const now = new Date().toISOString();
+      const folderId = generateEntityId('folder', crypto.randomBytes(8).toString('hex'));
 
-    const folder: FolderEntity = {
-      type: 'folder',
-      id: folderId as `folder:${string}`,
-      name: uniqueDirectoryEntryName(name, parentId, undefined, 100),
-      parentId: parentId ? (parentId as `folder:${string}`) : null,
-      ...(visibility ? { visibility } : {}),
-      creatorId,
-      isDeleted: false,
-      deletedAt: null,
-      createdAt: now,
-      updatedAt: now,
-    };
+      const folder: FolderEntity = {
+        type: 'folder',
+        id: folderId as `folder:${string}`,
+        name: uniqueDirectoryEntryName(name, parentId, undefined, 100),
+        parentId: parentId ? (parentId as `folder:${string}`) : null,
+        ...(visibility ? { visibility } : {}),
+        creatorId,
+        isDeleted: false,
+        deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
 
-    await index.saveEntity(folder);
-    await logAudit(creatorId, 'folder.created', folder.id, {
-      name: folder.name,
-      parentId,
-    });
+      await index.saveEntity(folder);
+      await logAudit(creatorId, 'folder.created', folder.id, {
+        name: folder.name,
+        parentId,
+      });
 
-    logger.info({ folderId: folder.id, msg: 'Folder created' });
-    return folder;
-  });
+      logger.info({ folderId: folder.id, msg: 'Folder created' });
+      return folder;
+    }),
+  );
 }
 
 export async function updateFolderVisibility(
@@ -236,50 +258,52 @@ export async function moveFolder(
   newParentId: string | null,
   actorId: number,
 ): Promise<FolderEntity> {
-  return withFolderMutationLock(folderId, () =>
-    withDirectoryLock(newParentId, async () => {
-      const folder = index.getFolder(folderId);
-      if (!folder) throw new NotFoundError(`Folder ${folderId} not found`);
-      if (folder.isDeleted) throw new ForbiddenError('Cannot move a deleted folder');
-      assertFolderTreeAccessible(folderId, actorId);
+  return withFolderHierarchyMutationLock(() =>
+    withFolderMutationLock(folderId, () =>
+      withDirectoryLock(newParentId, async () => {
+        const folder = index.getFolder(folderId);
+        if (!folder) throw new NotFoundError(`Folder ${folderId} not found`);
+        if (folder.isDeleted) throw new ForbiddenError('Cannot move a deleted folder');
+        assertFolderTreeAccessible(folderId, actorId);
 
-      validateParentFolder(newParentId);
-      if (newParentId && !canAccessFolder(actorId, newParentId)) {
-        throw new ForbiddenError('You cannot move a folder into a folder you cannot access');
-      }
-      if (newParentId) {
-        let current: string | null = newParentId;
-        while (current) {
-          if (current === folderId) {
-            throw new ValidationError('Cannot move folder into its own descendant');
-          }
-          current = index.getFolder(current)?.parentId ?? null;
+        validateParentFolder(newParentId);
+        if (newParentId && !canAccessFolder(actorId, newParentId)) {
+          throw new ForbiddenError('You cannot move a folder into a folder you cannot access');
         }
-      }
+        if (newParentId) {
+          let current: string | null = newParentId;
+          while (current) {
+            if (current === folderId) {
+              throw new ValidationError('Cannot move folder into its own descendant');
+            }
+            current = index.getFolder(current)?.parentId ?? null;
+          }
+        }
 
-      const movedSubtreeDepth =
-        (newParentId ? getFolderDepth(newParentId) : 0) + 1 + getFolderSubtreeHeight(folderId);
-      if (movedSubtreeDepth > MAX_NESTING_DEPTH) {
-        throw new ValidationError(`Maximum nesting depth of ${MAX_NESTING_DEPTH} reached`);
-      }
+        const movedSubtreeDepth =
+          (newParentId ? getFolderDepth(newParentId) : 0) + 1 + getFolderSubtreeHeight(folderId);
+        if (movedSubtreeDepth > MAX_NESTING_DEPTH) {
+          throw new ValidationError(`Maximum nesting depth of ${MAX_NESTING_DEPTH} reached`);
+        }
 
-      const updated: FolderEntity = {
-        ...folder,
-        name: uniqueDirectoryEntryName(folder.name, newParentId, folder.id, 100),
-        parentId: newParentId ? (newParentId as `folder:${string}`) : null,
-        updatedAt: new Date().toISOString(),
-      };
+        const updated: FolderEntity = {
+          ...folder,
+          name: uniqueDirectoryEntryName(folder.name, newParentId, folder.id, 100),
+          parentId: newParentId ? (newParentId as `folder:${string}`) : null,
+          updatedAt: new Date().toISOString(),
+        };
 
-      await index.updateEntity(updated);
-      await logAudit(actorId, 'folder.moved', folder.id, {
-        oldParentId: folder.parentId,
-        newParentId,
-        name: updated.name,
-      });
+        await index.updateEntity(updated);
+        await logAudit(actorId, 'folder.moved', folder.id, {
+          oldParentId: folder.parentId,
+          newParentId,
+          name: updated.name,
+        });
 
-      logger.info({ folderId: folder.id, msg: 'Folder moved' });
-      return updated;
-    }),
+        logger.info({ folderId: folder.id, msg: 'Folder moved' });
+        return updated;
+      }),
+    ),
   );
 }
 

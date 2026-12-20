@@ -166,6 +166,7 @@ describe('upload cancellation', () => {
     }
 
     return {
+      promptForUpload,
       createResource,
       createResourceVersion,
       uploadTelegramMedia,
@@ -207,6 +208,56 @@ describe('upload cancellation', () => {
 
     await harness.invokeCallback(newSession.finishData);
     expect(uploadFolderState.has(12345)).toBe(false);
+  });
+
+  it('lets custom visibility go back to choices and returns upload setup to its source', async () => {
+    const harness = await createUploadHarness();
+    const promptContext = {
+      reply: vi.fn(async () => undefined),
+      editMessageText: vi.fn(async () => undefined),
+    };
+    await harness.promptForUpload(
+      promptContext as never,
+      12345,
+      { type: 'new', folderId: null },
+      'admin:resources:3',
+    );
+
+    const customData = getCallbackData(promptContext, 'upload:visibility:custom:');
+    if (!customData) throw new Error('Customize button was not rendered');
+    const customContext = await harness.invokeCallback(customData);
+    const backData = getCallbackData(customContext, 'upload:visibility:back:');
+    if (!backData) throw new Error('Visibility Back button was not rendered');
+    const choicesContext = await harness.invokeCallback(backData);
+
+    expect(choicesContext.editMessageText).toHaveBeenCalledWith(
+      expect.stringContaining('Choose who can access'),
+      expect.objectContaining({ reply_markup: expect.anything() }),
+    );
+    const cancelData = getCallbackData(choicesContext, 'upload:cancel:');
+    if (!cancelData) throw new Error('Upload Back button was not rendered');
+    const cancelledContext = await harness.invokeCallback(cancelData);
+    const returnTarget = getCallbackData(cancelledContext, 'admin:resources:3');
+
+    expect(returnTarget).toBe('admin:resources:3');
+    expect(cancelledContext.editMessageText).toHaveBeenCalledWith(
+      'Upload session cancelled.',
+      expect.objectContaining({ reply_markup: expect.anything() }),
+    );
+  });
+
+  it('keeps a Back route on a completed version upload', async () => {
+    const harness = await createUploadHarness();
+    await harness.startVersionUploadSession();
+    const fileContext = harness.createFileContext();
+
+    await harness.fileHandler(fileContext as never);
+
+    const options = fileContext.reply.mock.calls.at(-1)?.[1];
+    const callbacks = options?.reply_markup.inline_keyboard
+      .flat()
+      .map((button: { callback_data?: string }) => button.callback_data);
+    expect(callbacks).toContain('lib:resource:def456');
   });
 
   it.each([
@@ -273,6 +324,23 @@ describe('upload cancellation', () => {
     );
   });
 
+  it('does not expose internal persistence errors in upload replies', async () => {
+    const harness = await createUploadHarness({
+      createResource: async () => {
+        throw new Error('database password: private-value');
+      },
+    });
+    await harness.startNewUploadSession();
+    const fileContext = harness.createFileContext();
+
+    await harness.fileHandler(fileContext as never);
+
+    expect(fileContext.reply).toHaveBeenLastCalledWith(
+      '❌ The upload could not be completed. Please try again.',
+    );
+    expect(JSON.stringify(fileContext.reply.mock.calls)).not.toContain('private-value');
+  });
+
   it.each([
     ['new file', 'resource' as const],
     ['new version', 'version' as const],
@@ -311,6 +379,11 @@ describe('upload cancellation', () => {
     } else {
       expect(fileContext.reply).toHaveBeenCalledWith(
         expect.stringContaining('✅ Version 2 uploaded'),
+        expect.objectContaining({
+          reply_markup: expect.objectContaining({
+            inline_keyboard: [[expect.objectContaining({ callback_data: 'lib:resource:def456' })]],
+          }),
+        }),
       );
     }
     expect(fileContext.reply).not.toHaveBeenCalledWith(

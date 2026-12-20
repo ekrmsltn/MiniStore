@@ -4,31 +4,32 @@
 
 Copy `.env.example` to `.env` at the repository root and set:
 
-| Variable                | Purpose                                                             |
-| ----------------------- | ------------------------------------------------------------------- |
-| `BOT_TOKEN`             | Telegram Bot API token                                              |
-| `API_ID`, `API_HASH`    | Telegram MTProto application credentials                            |
-| `TELEGRAM_USER_SESSION` | Authenticated owner session for reading private channel history     |
-| `STORAGE_CHANNEL_ID`    | Private channel holding original media messages                     |
-| `DATABASE_URL`          | PostgreSQL URL; alternative to the discrete connection settings     |
-| `DATABASE_HOST`         | PostgreSQL server host                                              |
-| `DATABASE_PORT`         | Optional PostgreSQL port; defaults to `5433`                        |
-| `DATABASE_NAME`         | PostgreSQL database name                                            |
-| `DATABASE_USER`         | PostgreSQL login user                                               |
-| `DATABASE_PASSWORD`     | PostgreSQL password                                                 |
-| `DATABASE_SSL`          | Enable TLS when required by the PostgreSQL provider                 |
-| `NODE_EXTRA_CA_CERTS`   | Path to a custom CA PEM file when Node.js does not already trust it |
-| `MANAGEMENT_CHANNEL_ID` | Required only for the one-time read-only import                     |
-| `OWNER_ID`              | Numeric Telegram ID of the owner                                    |
-| `WEBHOOK_URL`           | Public HTTPS webhook URL ending in `/telegram/webhook`              |
-| `WEBHOOK_SECRET`        | Random secret used to authenticate Telegram webhook requests        |
-| `PORT`                  | Health/status listener port; defaults to `3000`                     |
-| `NODE_ENV`              | Runtime environment                                                 |
-| `LOG_LEVEL`             | Pino log level; defaults to `info`                                  |
-| `AI_BASE_URL`           | Required AI provider API base URL                                   |
-| `API_KEY`               | Required AI provider API key; never put it in prompts or logs       |
-| `AI_MODEL`              | Required model identifier accepted by the selected provider         |
-| `AI_API_FORMAT`         | API format: `openai-compatible` (default) or `anthropic`            |
+| Variable                     | Purpose                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------- |
+| `BOT_TOKEN`                  | Telegram Bot API token                                                          |
+| `API_ID`, `API_HASH`         | Telegram MTProto application credentials                                        |
+| `TELEGRAM_USER_SESSION`      | Authenticated owner session for reading private channel history                 |
+| `STORAGE_CHANNEL_ID`         | Private channel holding original media messages                                 |
+| `DATABASE_URL`               | PostgreSQL URL; alternative to the discrete connection settings                 |
+| `DATABASE_HOST`              | PostgreSQL server host                                                          |
+| `DATABASE_PORT`              | Optional PostgreSQL port; defaults to `5433`                                    |
+| `DATABASE_NAME`              | PostgreSQL database name                                                        |
+| `DATABASE_USER`              | PostgreSQL login user                                                           |
+| `DATABASE_PASSWORD`          | PostgreSQL password                                                             |
+| `DATABASE_SSL`               | Enable TLS when required by the PostgreSQL provider                             |
+| `NODE_EXTRA_CA_CERTS`        | Path to a custom CA PEM file when Node.js does not already trust it             |
+| `MANAGEMENT_CHANNEL_ID`      | Required only for the one-time read-only import                                 |
+| `OWNER_ID`                   | Numeric Telegram ID of the owner                                                |
+| `OWNER_SUPPORT_BOT_USERNAME` | Optional public username of the MiniStore-Owner support bot; may start with `@` |
+| `WEBHOOK_URL`                | Public HTTPS webhook URL ending in `/telegram/webhook`                          |
+| `WEBHOOK_SECRET`             | Random secret used to authenticate Telegram webhook requests                    |
+| `PORT`                       | Health/status listener port; defaults to `3000`                                 |
+| `NODE_ENV`                   | Runtime environment                                                             |
+| `LOG_LEVEL`                  | Pino log level; defaults to `info`                                              |
+| `AI_BASE_URL`                | Required AI provider API base URL                                               |
+| `API_KEY`                    | Required AI provider API key; never put it in prompts or logs                   |
+| `AI_MODEL`                   | Required model identifier accepted by the selected provider                     |
+| `AI_API_FORMAT`              | API format: `openai-compatible` (default) or `anthropic`                        |
 
 If your PostgreSQL provider requires a CA certificate that Node.js does not
 already trust, configure `NODE_EXTRA_CA_CERTS` to the certificate file's path

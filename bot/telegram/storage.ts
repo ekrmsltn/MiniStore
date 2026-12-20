@@ -97,14 +97,13 @@ export async function uploadFile(
 
     logger.info({
       messageId: fileInfo.messageId,
-      fileName: fileInfo.fileName,
       fileSize: fileInfo.fileSize,
       msg: 'File uploaded to Storage Channel',
     });
 
     return fileInfo;
   } catch (err) {
-    logger.error({ err, fileName, msg: 'Failed to upload file to Storage Channel' });
+    logger.error({ err, msg: 'Failed to upload file to Storage Channel' });
     if (err instanceof TelegramApiError) throw err;
     throw new TelegramApiError(
       `Failed to upload file: ${err instanceof Error ? err.message : String(err)}`,
@@ -217,7 +216,6 @@ export async function uploadTelegramMedia(
     logger.info({
       messageId,
       mediaKind,
-      fileName: fileInfo.fileName,
       fileSize: fileInfo.fileSize,
       msg: 'Telegram media uploaded to Storage Channel',
     });
@@ -225,7 +223,6 @@ export async function uploadTelegramMedia(
   } catch (err) {
     logger.error({
       err,
-      fileName,
       mediaKind,
       msg: 'Failed to upload Telegram media to Storage Channel',
     });
