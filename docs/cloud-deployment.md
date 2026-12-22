@@ -84,6 +84,46 @@ environment; it does not load the repository-root `.env` or use the local
 `dotenv-cli` preload. The Render blueprint uses this Docker runtime, so set
 `NODE_EXTRA_CA_CERTS` to the mounted Secret File path in Render's environment.
 
+## Deploy on Render
+
+1. Push the version you want to deploy to GitHub. In Render, create or open the
+   MiniStore service and select the repository and branch to deploy. For a new
+   service, create it from the repository's Blueprint so Render reads
+   `render.yaml`.
+2. Confirm the service settings match the Blueprint:
+
+   | Render setting                 | Value               |
+   | ------------------------------ | ------------------- |
+   | Root Directory                 | Leave blank         |
+   | Runtime                        | Docker              |
+   | Dockerfile Path                | `docker/Dockerfile` |
+   | Docker Build Context Directory | `.`                 |
+   | Docker Command                 | Leave blank         |
+   | Health Check Path              | `/health`           |
+   | Auto-Deploy                    | `On Commit`         |
+
+   Keep the service as a web service and run one instance. Leave build/start
+   command overrides empty so the Dockerfile controls how the image is built
+   and started. Use `After CI Checks Pass` for Auto-Deploy only if checks are
+   configured in the connected repository and should gate deployment.
+
+3. In the service's Environment settings, provide the required values from the
+   [environment-variable table](#configure-environment-variables). Keep
+   `DATABASE_SSL=true`. If Supabase needs a CA certificate, add it as a Render
+   Secret File and set `NODE_EXTRA_CA_CERTS` to its mounted path, for example
+   `/etc/secrets/prod-ca-2021.crt`; do not paste the certificate contents into
+   that variable.
+4. Leave `WEBHOOK_URL` unset unless you need to override the public URL. On
+   Render, MiniStore derives it from `RENDER_EXTERNAL_URL`; `WEBHOOK_SECRET`
+   must still be configured. Do not run another service with the same bot
+   token, because registering its webhook would replace this service's webhook.
+5. Deploy the service and wait for it to become healthy. Check the deploy logs
+   for successful PostgreSQL access, index initialization, and webhook
+   registration. Open the service's `/health` URL and confirm it returns `200`,
+   then send a test message to the bot. If health remains `503`, use the
+   startup error immediately before it in the logs to identify the failing
+   dependency.
+
 ## Configure environment variables
 
 Set these in the provider's runtime environment settings for either runtime.
