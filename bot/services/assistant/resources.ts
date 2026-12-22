@@ -9,17 +9,17 @@ export interface AssistantResourceContext {
   items: Array<{
     resourceId: string;
     title: string;
-    description: string;
-    tags: string[];
-    fileName: string;
-    fileType: string;
-    fileSize: number;
-    category: string | null;
-    folder: string;
-    version: number;
-    downloadCount: number;
-    createdAt: string;
-    updatedAt: string;
+    description?: string;
+    tags?: string[];
+    fileName?: string;
+    fileType?: string;
+    fileSize?: number;
+    category?: string | null;
+    folder?: string;
+    version?: number;
+    downloadCount?: number;
+    createdAt?: string;
+    updatedAt?: string;
   }>;
 }
 
@@ -217,21 +217,27 @@ export function getAssistantResourceContext(
 
   const items = rankedResources
     .slice(0, MAX_ASSISTANT_RESOURCE_RESULTS)
-    .map(({ resource, folder }) => ({
-      resourceId: resource.id,
-      title: resource.title.slice(0, 200),
-      description: resource.description.slice(0, MAX_ASSISTANT_RESOURCE_DESCRIPTION),
-      tags: resource.tags.slice(0, 10).map((tag) => tag.slice(0, 100)),
-      fileName: (resource.fileName || resource.title).slice(0, 200),
-      fileType: resource.fileType.slice(0, 100),
-      fileSize: resource.fileSize,
-      category: resource.categoryId?.slice(0, 100) ?? null,
-      folder,
-      version: resource.version,
-      downloadCount: resource.downloadCount,
-      createdAt: resource.createdAt,
-      updatedAt: resource.updatedAt,
-    }));
+    .map(({ resource, folder }) => {
+      const item = {
+        resourceId: resource.id,
+        title: resource.title.slice(0, 200),
+      };
+      if (intent === 'browse') return item;
+      return {
+        ...item,
+        description: resource.description.slice(0, MAX_ASSISTANT_RESOURCE_DESCRIPTION),
+        tags: resource.tags.slice(0, 10).map((tag) => tag.slice(0, 100)),
+        fileName: (resource.fileName || resource.title).slice(0, 200),
+        fileType: resource.fileType.slice(0, 100),
+        fileSize: resource.fileSize,
+        category: resource.categoryId?.slice(0, 100) ?? null,
+        folder,
+        version: resource.version,
+        downloadCount: resource.downloadCount,
+        createdAt: resource.createdAt,
+        updatedAt: resource.updatedAt,
+      };
+    });
 
   return {
     truncated: rankedResources.length > items.length,

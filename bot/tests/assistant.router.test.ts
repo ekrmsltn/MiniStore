@@ -7,6 +7,7 @@ describe('assistant intent router', () => {
 
   it.each([
     ['How do I search for a file?', 'help'],
+    ['How do I list all files?', 'help'],
     ['Do we have a way to export data?', 'help'],
     ['How many files can I access?', 'statistics'],
     ['How many guides are available?', 'statistics'],
@@ -209,6 +210,24 @@ describe('assistant intent router', () => {
     expect(
       routeAssistantIntentWithRules('Show me recent resources', [], undefined, resources),
     ).toMatchObject({ intent: 'browse' });
+  });
+
+  it.each([
+    'Give me all files',
+    'List every available document',
+    'All resources',
+    'Show me all the files in my store',
+    'Give me every guide',
+  ])('routes broad catalog request "%s" to browse', (question) => {
+    expect(routeAssistantIntentWithRules(question, [], undefined, resources)).toMatchObject({
+      intent: 'browse',
+    });
+  });
+
+  it('keeps a topic-filtered all-files request as a focused lookup', () => {
+    expect(
+      routeAssistantIntentWithRules('Find all files about Python', [], undefined, resources),
+    ).toMatchObject({ intent: 'resource_lookup' });
   });
 
   it('routes a help request with a follow-up reference to help', () => {

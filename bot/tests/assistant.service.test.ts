@@ -2266,6 +2266,33 @@ describe('AI assistant service', () => {
     expect(getContextFromRequest(1).currentResources?.items[0]).toHaveProperty('resourceId');
   });
 
+  it('supplies only accessible active titles for a natural all-files request', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'Here are the available files.' } }] }),
+    });
+    const { askAssistant } = await import('../services/assistant');
+
+    await askAssistant(user.telegramId, 'Give me all files');
+
+    const context = getContextFromRequest();
+    expect(context).toMatchObject({
+      intent: 'browse',
+      currentResources: {
+        truncated: false,
+      },
+    });
+    expect(context.currentResources?.items).toEqual([
+      { resourceId: 'resource:one', title: 'Test Document.pdf' },
+    ]);
+    expect(JSON.stringify(context.currentResources)).not.toContain('resource:deleted');
+    expect(JSON.stringify(context.currentResources)).not.toContain('downloadCount');
+    const prompt = JSON.parse(fetchMock.mock.calls[0][1].body).messages;
+    expect(prompt.find((message: { role: string }) => message.role === 'system').content).toContain(
+      'title-only list',
+    );
+  });
+
   it('scopes admin context to the admin role and explicitly granted permissions', async () => {
     activePermissions.add('manage_users');
     index.getUserByTelegramId.mockReturnValue(

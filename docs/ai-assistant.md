@@ -108,8 +108,10 @@ or resource visibility rule are excluded, including from requested resource
 and download counts. Active folder counts are also limited to folders the
 caller can access. The catalog is refreshed for each catalog request. At most
 eight matches are sent to the model. Broad catalog questions use the eight
-most recently updated accessible records; use `/search` for the store's
-regular search flow.
+most recently updated accessible records and send only their titles (plus
+internal IDs needed for validated Download buttons); if the catalog is larger,
+the assistant says the list is partial and directs users to `/store` for the
+full paginated catalog. Use `/search` for focused searches.
 
 The assistant never receives resource metadata or counts for files the caller
 cannot access. A change to the caller's accessible resource or folder set
@@ -135,9 +137,10 @@ or provide a public download URL. If the resource has been deleted or is no
 longer available when the button is used, normal store handling reports that
 the file is unavailable.
 
-The AI provider may receive the selected records' MiniStore IDs, title,
-description, tags, filename, file type and size, category, folder, version,
-download count, and timestamps to support matching. It does not receive
+For focused resource searches, the AI provider may receive the selected
+records' MiniStore IDs, title, description, tags, filename, file type and size,
+category, folder, version, download count, and timestamps to support matching.
+Broad catalog requests send only titles and internal IDs. The provider does not receive
 Telegram storage message IDs, Telegram file IDs, or uploader IDs. Do not put
 sensitive information in resource metadata: selected metadata is sent to the
 configured provider for resource questions.

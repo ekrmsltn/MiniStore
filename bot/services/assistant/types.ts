@@ -14,17 +14,17 @@ export interface AssistantContext {
     items: Array<{
       resourceId: string;
       title: string;
-      description: string;
-      tags: string[];
-      fileName: string;
-      fileType: string;
-      fileSize: number;
-      category: string | null;
-      folder: string;
-      version: number;
-      downloadCount: number;
-      createdAt: string;
-      updatedAt: string;
+      description?: string;
+      tags?: string[];
+      fileName?: string;
+      fileType?: string;
+      fileSize?: number;
+      category?: string | null;
+      folder?: string;
+      version?: number;
+      downloadCount?: number;
+      createdAt?: string;
+      updatedAt?: string;
     }>;
   };
   currentUsers?: {
